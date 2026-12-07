@@ -151,6 +151,7 @@ jobs:
         run: |
           enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
           echo "::error title=compose ps::$(docker compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}' | enc)"
+          echo "::error title=storage image user::$(docker run --rm --entrypoint sh chrislusf/seaweedfs:4.52 -c 'id; ls -ldn /data; grep -E "^(seaweed|1000)" /etc/passwd || true' 2>&1 | enc)"
           for svc in redis storage storage-init api worker edge; do
             echo "::error title=logs ${svc}::$(docker compose logs --no-color --tail 25 "$svc" 2>&1 | cut -c1-300 | enc)"
           done

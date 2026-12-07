@@ -55,6 +55,9 @@ services:
   storage:
     <<: *hardening
     image: chrislusf/seaweedfs:4.52
+    # The image's own entrypoint drops to the non-root owner of /data; ours runs as
+    # that user directly (no capabilities needed).
+    user: "1000:1000"
     entrypoint: ["/bin/sh", "/opt/storage/entrypoint.sh"]
     environment:
       S3_BUCKET: ${S3_BUCKET:-documents}
