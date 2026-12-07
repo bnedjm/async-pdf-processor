@@ -12,7 +12,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.domain.errors import (
     AppError,
-    InternalError,
     MalformedRequest,
     MethodNotAllowed,
     NotFound,
@@ -76,13 +75,8 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
     return problem_response(error, request)
 
 
-async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("unhandled error")
-    return problem_response(InternalError("Unexpected error; quote the request_id."), request)
-
-
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
-    app.add_exception_handler(Exception, _unhandled)
+    # Unexpected exceptions are rendered by RequestContextMiddleware (keeps the request id).

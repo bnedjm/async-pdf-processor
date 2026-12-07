@@ -122,7 +122,24 @@
 - Lua tests: a stale fence can't write; renewing a lost lease returns `LOST` and doesn't reclaim the job.
 - Sandbox test: a decompression bomb is killed within the timeout and the worker survives.
 
-## M4 — Recovery & failure handling
+## M4 — Recovery & failure handling ✅ (PR, 2026-12-07)
+
+> **Implementation notes:**
+> - **Exit criteria met:**
+>   - `tests/integration/test_chaos.py` runs real `python -m app worker` processes with compressed timings (lease 2.5 s, claim after 3 s) on a 234-page PDF:
+>     - `kill -9` mid-parse → reclaimed and completed with exactly one `summarizing` event.
+>     - `SIGSTOP` past the lease → the resumed worker's commit is rejected, and the document, its fence and `updated_at` stay untouched.
+>     - `DELETE` mid-parse → erased, nothing pending, nothing resurrected.
+>   - `tests/integration/test_recovery.py` covers exhaustion (parse → `failed/max_deliveries_exceeded` + `stream:dead`; summarize → `completed` + `llm_unavailable` + a dead-letter copy), the reconciler re-driving a dropped job, the sweeper, leader election and consumer cleanup.
+> - **Found while testing:** the reclaimer and maintenance were implemented but never called from the worker's loop; only the chaos test with real processes showed it (the in-process tests called them directly). They now run from the heartbeat loop.
+> - **Additions beyond the plan:**
+>   - Consumer cleanup (`XGROUP DELCONSUMER` for long-idle consumers with nothing pending), since each worker start creates a new consumer.
+>   - Replay is a Lua script and refuses while a lease is held (`409`).
+>   - Readiness executes a script; the Redis ACL rules moved from the entrypoint into `docker-compose.yml`, so changing them recreates Redis (the stale-ACL failure from the M3 local run).
+>   - 500 responses carry the `request_id`; `scripts/demo.sh` and zsh-safe README commands.
+> - **Changed:** `scripts/dlq.py` was dropped. The admin endpoints plus `docs/runbooks/dead-letters.md` cover listing and replay with `curl`, without a second client to maintain.
+> - **Deferred:** the circuit state in `/admin/queues` is always `closed` until the breaker lands in M5.
+
 
 **Deliverables:**
 

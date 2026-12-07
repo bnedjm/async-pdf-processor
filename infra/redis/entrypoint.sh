@@ -10,21 +10,21 @@ read_secret() {
   tr -d '\r\n' < "$f"
 }
 
+: "${REDIS_ACL_API_RULES:?REDIS_ACL_API_RULES must be set (docker-compose.yml)}"
+: "${REDIS_ACL_WORKER_RULES:?REDIS_ACL_WORKER_RULES must be set (docker-compose.yml)}"
 API_PW="$(read_secret redis_api_password)"
 WORKER_PW="$(read_secret redis_worker_password)"
 
 mkdir -p /tmp/redis
 umask 077
-# Least privilege (docs/08 §3): app users get data, stream and scripting commands only.
-# Dangerous/admin commands (FLUSH*, CONFIG, DEBUG, KEYS, ...) are excluded. TIME is
-# granted explicitly (category @fast only): Lua token buckets read time from Redis.
-# Rules are exercised by backend/tests/integration/test_acl.py.
+# Least privilege (docs/08 §3). The app users' rules come from docker-compose.yml
+# (REDIS_ACL_*_RULES) so that a rule change recreates this container.
 # `healthcheck` can only PING (used by the container health check).
 cat > /tmp/redis/users.acl <<EOF
 user default off
 user healthcheck on nopass -@all +ping
-user api on >${API_PW} ~* &* -@all +@read +@write +@stream +@scripting +@transaction +@connection +@keyspace -@dangerous -@admin +time
-user worker on >${WORKER_PW} ~* &* -@all +@read +@write +@stream +@scripting +@transaction +@connection +@keyspace -@dangerous -@admin +time
+user api on >${API_PW} ${REDIS_ACL_API_RULES}
+user worker on >${WORKER_PW} ${REDIS_ACL_WORKER_RULES}
 EOF
 
 exec redis-server /usr/local/etc/redis/redis.conf "$@"

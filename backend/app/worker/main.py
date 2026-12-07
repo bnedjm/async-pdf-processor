@@ -28,6 +28,7 @@ from app.repository import Repository
 from app.worker import liveness
 from app.worker.handlers import LaneHandler, ParseHandler, UnavailableSummarizer
 from app.worker.liveness import LIVENESS_TTL_SECONDS
+from app.worker.maintenance import Maintenance
 from app.worker.runner import LaneRunner
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,11 @@ class Worker:
         self.storage = create_storage(settings)
         self.sandbox: Sandbox | None = None
         self.runners: list[LaneRunner] = []
+        self.maintenance = Maintenance(
+            settings=settings, store=self.store, storage=self.storage, consumer=self.consumer
+        )
         self._stop = asyncio.Event()
+        self.ready = False
 
     def _concurrency(self, lane: Lane) -> int:
         return {
@@ -109,6 +114,8 @@ class Worker:
                     concurrency=self._concurrency(lane),
                     deadline_seconds=self._deadline(lane),
                     sandbox_kills_before_fail=self.settings.sandbox_kills_before_fail,
+                    max_deliveries=self.settings.max_deliveries,
+                    claim_idle_ms=self.settings.claim_idle_ms,
                 )
             )
 
@@ -140,6 +147,8 @@ class Worker:
         await asyncio.to_thread(liveness.HEARTBEAT_FILE.touch)
 
     async def _heartbeat_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        next_reclaim = 0.0
         while not self._stop.is_set():
             try:
                 await self.heartbeat_once()
@@ -147,6 +156,18 @@ class Worker:
                     await runner.renew_all()
             except Exception:
                 logger.exception("heartbeat failed")
+            if self.ready:
+                if loop.time() >= next_reclaim:
+                    next_reclaim = loop.time() + self.settings.reclaim_interval_seconds
+                    for runner in self.runners:
+                        try:
+                            await runner.reclaim_once()
+                        except Exception:
+                            logger.exception("reclaim failed", extra={"lane": runner.lane})
+                try:
+                    await self.maintenance.tick()
+                except Exception:
+                    logger.exception("maintenance failed")
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(
                     self._stop.wait(), timeout=self.settings.heartbeat_interval_seconds
@@ -167,6 +188,7 @@ class Worker:
         readers: list[asyncio.Task[None]] = []
         try:
             if await self._prepare_redis():
+                self.ready = True
                 readers = [
                     asyncio.create_task(r.run(self._stop), name=f"reader:{r.lane}")
                     for r in self.runners

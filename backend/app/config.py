@@ -134,7 +134,11 @@ class Settings(BaseSettings):
     heartbeat_interval_seconds: int = Field(default=10, ge=1)
     claim_idle_ms: int = Field(default=60_000, ge=1000)
     reclaim_interval_seconds: int = Field(default=30, ge=1)
-    stuck_after_seconds: int = Field(default=1800, ge=60)
+    stuck_after_seconds: int = Field(default=1800, ge=1)
+    reconcile_interval_seconds: int = Field(default=60, ge=1)
+    sweep_interval_seconds: int = Field(default=300, ge=1)
+    consumer_cleanup_idle_seconds: int = Field(default=86_400, ge=1)
+    leader_ttl_ms: int = Field(default=30_000, ge=1000)
     shutdown_grace_seconds: int = Field(default=30, ge=1)
     max_pages: int = Field(default=300, ge=1)
     max_result_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
@@ -226,6 +230,8 @@ class Settings(BaseSettings):
             problems.append("HEARTBEAT_INTERVAL_SECONDS must be < LEASE_TTL_MS/2")
         if not self.lease_ttl_ms < self.claim_idle_ms:
             problems.append("LEASE_TTL_MS must be < CLAIM_IDLE_MS")
+        if not self.heartbeat_interval_seconds < self.leader_ttl_ms / 2000:
+            problems.append("HEARTBEAT_INTERVAL_SECONDS must be < LEADER_TTL_MS/2")
         if self.max_request_mb < self.max_file_size_mb:
             problems.append("MAX_REQUEST_MB must be >= MAX_FILE_SIZE_MB")
         if self.upload_lifecycle_backstop_days * 86_400 <= self.upload_retention_seconds:

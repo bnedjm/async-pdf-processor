@@ -20,11 +20,12 @@ from typing import Any
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.domain.errors import RequestTooLarge
+from app.domain.errors import AppError, InternalError, RequestTooLarge
 from app.observability.context import request_id, scoped
 from app.observability.metrics import HTTP_LATENCY, HTTP_REQUESTS
 
 access_logger = logging.getLogger("app.access")
+logger = logging.getLogger(__name__)
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _UNMATCHED = "__unmatched__"
@@ -58,6 +59,7 @@ class RequestContextMiddleware:
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
                 status_holder["status"] = message["status"]
+                status_holder["started"] = 1
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = request_id
                 headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -68,6 +70,15 @@ class RequestContextMiddleware:
         with scoped(request_id=request_id):
             try:
                 await self.app(scope, receive, send_wrapper)
+            except Exception:
+                # Rendered HERE (inside the request context) rather than by Starlette's
+                # outermost ServerErrorMiddleware, so the 500 keeps its request id.
+                logger.exception("unhandled error")
+                if status_holder.get("started"):
+                    raise  # headers already sent: nothing better to do than abort
+                await send_problem(
+                    scope, send_wrapper, InternalError("Unexpected error; quote the request_id.")
+                )
             finally:
                 elapsed = time.perf_counter() - start
                 route = _route_template(scope)
@@ -149,7 +160,11 @@ def _too_large_detail(limit: int) -> str:
 
 
 async def _send_problem(scope: Scope, send: Send, limit: int) -> None:
-    error = RequestTooLarge(_too_large_detail(limit))
+    await send_problem(scope, send, RequestTooLarge(_too_large_detail(limit)))
+
+
+async def send_problem(scope: Scope, send: Send, error: AppError) -> None:
+    """Write a Problem Details response directly at the ASGI level."""
     body = json.dumps(
         {
             "type": error.problem_type(),

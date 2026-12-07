@@ -23,11 +23,13 @@ from app.domain.enums import Lane
 from app.infra.redis.keys import CONSUMER_GROUP, Keys
 from app.observability.context import scoped
 from app.observability.metrics import (
+    DEAD_LETTERED,
     LANE_INFLIGHT,
     LANE_JOB_DURATION,
     LANE_JOBS,
     LANE_QUEUE_WAIT,
     LEASE_LOST,
+    RECLAIMED,
 )
 from app.parsers.sandbox import SandboxError
 from app.pipeline.errors import LeaseLostError, PermanentError, TransientError
@@ -63,6 +65,8 @@ class LaneRunner:
         concurrency: int,
         deadline_seconds: int,
         sandbox_kills_before_fail: int,
+        max_deliveries: int = 3,
+        claim_idle_ms: int = 60_000,
     ) -> None:
         self.lane = lane
         self.handler = handler
@@ -74,6 +78,8 @@ class LaneRunner:
         self.concurrency = concurrency
         self.deadline_seconds = deadline_seconds
         self.sandbox_kills_before_fail = sandbox_kills_before_fail
+        self.max_deliveries = max_deliveries
+        self.claim_idle_ms = claim_idle_ms
         self.inflight: dict[str, InFlight] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._slot_freed = asyncio.Event()
@@ -107,8 +113,15 @@ class LaneRunner:
                 for message_id, fields in messages:
                     self._spawn(str(message_id), dict(fields))
 
-    def _spawn(self, message_id: str, fields: dict[str, Any]) -> None:
-        task = asyncio.create_task(self._process(message_id, fields), name=f"job:{message_id}")
+    def _spawn(
+        self, message_id: str, fields: dict[str, Any], *, exhausted_deliveries: int | None = None
+    ) -> None:
+        work = (
+            self._exhaust(message_id, fields, exhausted_deliveries)
+            if exhausted_deliveries is not None
+            else self._process(message_id, fields)
+        )
+        task = asyncio.create_task(work, name=f"job:{message_id}")
         self._tasks.add(task)
         LANE_INFLIGHT.labels(lane=self.lane.value).set(len(self._tasks))
 
@@ -206,6 +219,7 @@ class LaneRunner:
         self, job: JobMessage, token: LeaseToken, code: str, message: str, deliveries: int
     ) -> str:
         if await self.store.fail(job, token, code=code, message=message, deliveries=deliveries):
+            DEAD_LETTERED.labels(lane=self.lane.value, code=code).inc()
             logger.warning("document failed", extra={"error_code": code})
             return "failed"
         LEASE_LOST.labels(lane=self.lane.value).inc()
@@ -232,6 +246,88 @@ class LaneRunner:
             with contextlib.suppress(ValueError):
                 waited = (utcnow() - parse_iso(job.enqueued_at)).total_seconds()
                 LANE_QUEUE_WAIT.labels(lane=self.lane.value).observe(max(0.0, waited))
+
+    # --- reclaim (docs/05 §4) ----------------------------------------------------------
+    async def reclaim_once(self) -> int:
+        """Take over jobs idle longer than CLAIM_IDLE_MS whose lease is gone (worker died,
+        or released the job after a transient failure). Returns the number claimed."""
+        free = self.concurrency - len(self._tasks)
+        if free <= 0:
+            return 0
+        claimed = 0
+        candidates = await self.store.idle_pending(self.lane, self.claim_idle_ms, count=50)
+        for row in candidates:
+            if claimed >= free:
+                break
+            message_id = str(row["message_id"])
+            deliveries = int(row["times_delivered"])
+            fields = await self.store.message(self.lane, message_id)
+            if fields is None:  # trimmed from the stream: nothing left to process
+                await self.store.ack(self.lane, message_id)
+                continue
+            doc_id = fields.get("doc_id")
+            if doc_id and await self.store.lease_exists(doc_id):
+                continue  # owner alive but slow; heartbeats will reset its idle time
+            fresh = await self.store.claim(self.lane, self.consumer, message_id, self.claim_idle_ms)
+            if fresh is None:
+                continue  # another worker won the claim
+            claimed += 1
+            RECLAIMED.labels(lane=self.lane.value).inc()
+            logger.info(
+                "job reclaimed",
+                extra={"lane": self.lane.value, "doc_id": doc_id, "deliveries": deliveries + 1},
+            )
+            if deliveries >= self.max_deliveries:
+                self._spawn(message_id, fresh, exhausted_deliveries=deliveries + 1)
+            else:
+                self._spawn(message_id, fresh)
+        return claimed
+
+    async def _exhaust(
+        self, message_id: str, fields: dict[str, str], deliveries: int | None
+    ) -> None:
+        """MAX_DELIVERIES reached. Parse lanes: fail + dead-letter. Summarize lane: complete
+        with summary_error=llm_unavailable (pages stay) + dead-letter copy (docs/05 §4)."""
+        lane = self.lane.value
+        count = deliveries or self.max_deliveries
+        try:
+            job = JobMessage.parse(message_id, self.lane, fields)
+        except UnsupportedSchemaError as exc:
+            await self.store.dead_letter_unparseable(
+                self.lane, message_id, fields, "unsupported_schema", str(exc)
+            )
+            return
+        with scoped(doc_id=job.doc_id, batch_id=job.batch_id, lane=lane):
+            acquired = await self.store.acquire(job, self.consumer, count)
+            if acquired.status is not AcquireStatus.OK:
+                await self._skip(job, acquired.status, acquired.detail)
+                return
+            assert acquired.token is not None
+            if self.lane is Lane.SUMMARIZE:
+                ok = await self.store.commit_summary(
+                    job,
+                    acquired.token,
+                    summary=None,
+                    summary_error="llm_unavailable",
+                    model=None,
+                    prompt_version=None,
+                    dead_letter_deliveries=count,
+                )
+                code = "llm_unavailable"
+            else:
+                ok = await self.store.fail(
+                    job,
+                    acquired.token,
+                    code="max_deliveries_exceeded",
+                    message=f"gave up after {count} deliveries",
+                    deliveries=count,
+                )
+                code = "max_deliveries_exceeded"
+            outcome = "exhausted" if ok else "lease_lost"
+            if ok:
+                DEAD_LETTERED.labels(lane=lane, code=code).inc()
+            LANE_JOBS.labels(lane=lane, outcome=outcome).inc()
+            logger.warning("deliveries exhausted", extra={"error_code": code, "deliveries": count})
 
     # --- heartbeat & shutdown ------------------------------------------------------------
     async def renew_all(self) -> None:

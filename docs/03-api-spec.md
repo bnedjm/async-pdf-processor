@@ -295,12 +295,24 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
 
 ## Admin endpoints
 
-- **`GET /admin/queues`:** for each lane, the stream length, pending count, group `lag` (Redis 7), age of the oldest pending job, consumers with their idle times, and the circuit state.
-- **`GET /admin/dead-letters?lane=&limit=&cursor=`:** dead-letter entries with `doc_id`, `lane`, `error_code`, `deliveries`, `failed_at`.
-- **`POST /admin/dead-letters/{entry_id}/replay`:**
-  - Puts the document back into its lane with status `queued` or `summarizing` (fence unchanged), re-adds it to the in-flight index and appends an event.
-  - Responds `202`.
-  - Fails with `409` `not_replayable` if the document has been deleted or has expired.
+All three need the `admin` scope (`403 forbidden` otherwise).
+
+- **`GET /admin/queues`:** for each lane, the stream length, pending count, group `lag` (Redis 7), age of the oldest pending job, consumers with their idle times, plus the dead-letter length and the circuit state (`closed` until the breaker arrives in M5).
+
+  ```json
+  {"lanes": [{"lane": "parse_pypdf", "stream": "stream:parse:pypdf", "length": 12, "pending": 1,
+              "lag": 0, "oldest_pending_idle_ms": 840,
+              "consumers": [{"name": "worker-7-ab12", "pending": 1, "idle_ms": 840}]}],
+   "dead_letter": 2, "circuit": "closed"}
+  ```
+
+- **`GET /admin/dead-letters?lane=&limit=&cursor=`:** newest first (`XREVRANGE`). `limit` is 1–200 (default 50); `cursor` is the `next_cursor` of the previous page (an entry id, exclusive; malformed → `400`); `lane` filters by lane. Items: `id`, `doc_id`, `batch_id`, `lane`, `error_code`, `error_message`, `deliveries`, `failed_at`, `source_stream`, `source_id` (each may be `null` for entries of unparseable messages).
+- **`POST /admin/dead-letters/{entry_id}/replay`:** one Lua script (`replay_dead_letter`), so a replay can't race a worker or a second replay.
+  - Puts the document back into its lane: a `summarize` entry whose document has pages → status `summarizing` (the summary error is cleared); otherwise → `queued` (error fields cleared). The fence is unchanged; the job carries `replayed=<entry_id>`.
+  - Re-adds the document to the in-flight index, appends an event and deletes the dead-letter entry.
+  - Responds `202` with `{entry_id, doc_id, lane, status}`.
+  - `404` `not_found` if the entry doesn't exist (or was already replayed).
+  - `409` `not_replayable` if the entry has no `doc_id` (e.g. `unsupported_schema`), the document was deleted, cancelled or expired, or a lease is held (the document is being processed).
 
 ## Health
 
