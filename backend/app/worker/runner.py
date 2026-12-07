@@ -1,0 +1,256 @@
+"""One lane's consumer loop (docs/05 §1-§3).
+
+* Reads with XREADGROUP only as many messages as it has free slots.
+* Every job: parse message -> acquire lease (stage guard) -> handler -> fenced commit.
+* Per-lane deadline; lease renewals come from the worker heartbeat (``renew_all``).
+* Outcomes: completed / failed (permanent, dead-lettered) / released (transient: left
+  pending for redelivery) / lease_lost / skipped (missing, guard, already leased).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, cast
+
+from redis.asyncio import Redis
+
+from app.domain.clock import parse_iso, utcnow
+from app.domain.enums import Lane
+from app.infra.redis.keys import CONSUMER_GROUP, Keys
+from app.observability.context import scoped
+from app.observability.metrics import (
+    LANE_INFLIGHT,
+    LANE_JOB_DURATION,
+    LANE_JOBS,
+    LANE_QUEUE_WAIT,
+    LEASE_LOST,
+)
+from app.parsers.sandbox import SandboxError
+from app.pipeline.errors import LeaseLostError, PermanentError, TransientError
+from app.pipeline.jobs import JobMessage, UnsupportedSchemaError
+from app.pipeline.store import AcquireStatus, LeaseToken, PipelineStore
+from app.repository import Repository
+from app.worker.handlers import LaneHandler
+
+logger = logging.getLogger(__name__)
+
+READ_BLOCK_MS = 2000
+
+
+@dataclass
+class InFlight:
+    job: JobMessage
+    token: LeaseToken
+    task: asyncio.Task[None]
+    lost: bool = False
+    started: float = field(default_factory=time.monotonic)
+
+
+class LaneRunner:
+    def __init__(
+        self,
+        *,
+        lane: Lane,
+        handler: LaneHandler,
+        store: PipelineStore,
+        repo: Repository,
+        redis: Redis,
+        consumer: str,
+        concurrency: int,
+        deadline_seconds: int,
+        sandbox_kills_before_fail: int,
+    ) -> None:
+        self.lane = lane
+        self.handler = handler
+        self.store = store
+        self.repo = repo
+        self.redis = redis
+        self.keys: Keys = store.keys
+        self.consumer = consumer
+        self.concurrency = concurrency
+        self.deadline_seconds = deadline_seconds
+        self.sandbox_kills_before_fail = sandbox_kills_before_fail
+        self.inflight: dict[str, InFlight] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._slot_freed = asyncio.Event()
+
+    # --- reading ---------------------------------------------------------------------
+    async def run(self, stop: asyncio.Event) -> None:
+        stream = self.keys.stream(self.lane)
+        while not stop.is_set():
+            free = self.concurrency - len(self._tasks)
+            if free <= 0:
+                self._slot_freed.clear()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._slot_freed.wait(), timeout=1)
+                continue
+            try:
+                response = await self.redis.xreadgroup(
+                    CONSUMER_GROUP,
+                    self.consumer,
+                    {stream: ">"},
+                    count=free,
+                    block=READ_BLOCK_MS,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("xreadgroup failed", extra={"lane": self.lane.value})
+                await asyncio.sleep(1)
+                continue
+            batches = cast(list[tuple[str, list[tuple[str, dict[str, str]]]]], response or [])
+            for _stream, messages in batches:
+                for message_id, fields in messages:
+                    self._spawn(str(message_id), dict(fields))
+
+    def _spawn(self, message_id: str, fields: dict[str, Any]) -> None:
+        task = asyncio.create_task(self._process(message_id, fields), name=f"job:{message_id}")
+        self._tasks.add(task)
+        LANE_INFLIGHT.labels(lane=self.lane.value).set(len(self._tasks))
+
+        def done(t: asyncio.Task[None]) -> None:
+            self._tasks.discard(t)
+            LANE_INFLIGHT.labels(lane=self.lane.value).set(len(self._tasks))
+            self._slot_freed.set()
+
+        task.add_done_callback(done)
+
+    # --- one job -----------------------------------------------------------------------
+    async def _process(self, message_id: str, fields: dict[str, str]) -> None:
+        lane = self.lane.value
+        try:
+            job = JobMessage.parse(message_id, self.lane, fields)
+        except UnsupportedSchemaError as exc:
+            logger.warning("unsupported job", extra={"lane": lane, "error": str(exc)})
+            await self.store.dead_letter_unparseable(
+                self.lane, message_id, fields, "unsupported_schema", str(exc)
+            )
+            LANE_JOBS.labels(lane=lane, outcome="unsupported").inc()
+            return
+
+        with scoped(doc_id=job.doc_id, batch_id=job.batch_id, lane=lane):
+            deliveries = await self.store.deliveries(self.lane, message_id)
+            acquired = await self.store.acquire(job, self.consumer, deliveries)
+            if acquired.status is not AcquireStatus.OK:
+                await self._skip(job, acquired.status, acquired.detail)
+                return
+            assert acquired.token is not None
+            token = acquired.token
+            self._observe_queue_wait(job)
+
+            current = asyncio.current_task()
+            assert current is not None
+            entry = InFlight(job=job, token=token, task=current)
+            self.inflight[message_id] = entry
+            outcome = "completed"
+            try:
+                outcome = await self._run_handler(job, token, deliveries)
+            except asyncio.CancelledError:
+                if entry.lost:
+                    outcome = "lease_lost"
+                    LEASE_LOST.labels(lane=lane).inc()
+                    logger.warning("lease lost; job abandoned")
+                    # Swallow: the new owner (or a cancellation) is responsible now.
+                else:
+                    outcome = "released"
+                    await self._release(job, token)
+                    raise
+            finally:
+                self.inflight.pop(message_id, None)
+                LANE_JOBS.labels(lane=lane, outcome=outcome).inc()
+                LANE_JOB_DURATION.labels(lane=lane).observe(time.monotonic() - entry.started)
+
+    async def _run_handler(self, job: JobMessage, token: LeaseToken, deliveries: int) -> str:
+        doc = await self.repo.get_document(job.doc_id)
+        if doc is None:  # deleted between acquire and read
+            await self._release(job, token)
+            await self.store.ack(self.lane, job.message_id)
+            return "skipped"
+        try:
+            async with asyncio.timeout(self.deadline_seconds):
+                await self.handler.handle(job, doc, token)
+        except PermanentError as exc:
+            return await self._fail(job, token, exc.code, exc.message, deliveries)
+        except SandboxError as exc:
+            if deliveries >= self.sandbox_kills_before_fail:
+                return await self._fail(
+                    job, token, "unprocessable_pdf", f"{exc} (delivery {deliveries})", deliveries
+                )
+            logger.warning("sandbox failure; will retry", extra={"reason": exc.reason.value})
+            await self._release(job, token)
+            return "released"
+        except LeaseLostError:
+            LEASE_LOST.labels(lane=self.lane.value).inc()
+            logger.warning("commit rejected: lease lost")
+            return "lease_lost"
+        except (TransientError, TimeoutError) as exc:
+            logger.warning(
+                "transient failure; released for redelivery",
+                extra={"error": f"{type(exc).__name__}: {exc}"},
+            )
+            await self._release(job, token)
+            return "released"
+        except Exception:
+            logger.exception("unexpected error; released for redelivery")
+            await self._release(job, token)
+            return "released"
+        else:
+            logger.info("job committed", extra={"fence": token.fence, "deliveries": deliveries})
+            return "completed"
+
+    async def _fail(
+        self, job: JobMessage, token: LeaseToken, code: str, message: str, deliveries: int
+    ) -> str:
+        if await self.store.fail(job, token, code=code, message=message, deliveries=deliveries):
+            logger.warning("document failed", extra={"error_code": code})
+            return "failed"
+        LEASE_LOST.labels(lane=self.lane.value).inc()
+        return "lease_lost"
+
+    async def _release(self, job: JobMessage, token: LeaseToken) -> None:
+        try:
+            await self.store.release(job, token)
+        except Exception:
+            logger.warning("lease release failed; it will expire", exc_info=True)
+
+    async def _skip(self, job: JobMessage, status: AcquireStatus, detail: str | None) -> None:
+        if status is AcquireStatus.ALREADY_LEASED:
+            # Another worker owns it and will ack this message id itself.
+            LANE_JOBS.labels(lane=self.lane.value, outcome="already_leased").inc()
+            return
+        await self.store.ack(self.lane, job.message_id)
+        outcome = "missing" if status is AcquireStatus.MISSING else "guard_skipped"
+        LANE_JOBS.labels(lane=self.lane.value, outcome=outcome).inc()
+        logger.info("job skipped", extra={"reason": status.value, "detail": detail})
+
+    def _observe_queue_wait(self, job: JobMessage) -> None:
+        if job.enqueued_at:
+            with contextlib.suppress(ValueError):
+                waited = (utcnow() - parse_iso(job.enqueued_at)).total_seconds()
+                LANE_QUEUE_WAIT.labels(lane=self.lane.value).observe(max(0.0, waited))
+
+    # --- heartbeat & shutdown ------------------------------------------------------------
+    async def renew_all(self) -> None:
+        for entry in list(self.inflight.values()):
+            try:
+                renewed = await self.store.renew(entry.job, entry.token)
+            except Exception:
+                logger.warning("lease renew failed", exc_info=True)
+                continue
+            if not renewed and not entry.lost:
+                entry.lost = True
+                entry.task.cancel()
+
+    async def drain(self, grace_seconds: float) -> None:
+        """Wait for in-flight jobs; then cancel the rest (their leases are released)."""
+        if not self._tasks:
+            return
+        _done, pending = await asyncio.wait(set(self._tasks), timeout=grace_seconds)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)

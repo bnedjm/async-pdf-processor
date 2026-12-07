@@ -102,3 +102,70 @@ async def test_restricted_user_cannot_run_dangerous_commands(
                 await client.execute_command(*command)
     finally:
         await client.aclose()
+
+
+@pytest.fixture
+async def worker_acl_user(redis_client: Redis) -> AsyncIterator[tuple[str, str]]:
+    name = f"test-worker-{secrets.token_hex(4)}"
+    password = secrets.token_hex(16)
+    await redis_client.execute_command(
+        "ACL", "SETUSER", name, "on", f">{password}", *acl_rules("worker")
+    )
+    try:
+        yield name, password
+    finally:
+        await redis_client.acl_deluser(name)
+
+
+async def test_pipeline_as_restricted_redis_users(
+    acl_user: tuple[str, str],
+    worker_acl_user: tuple[str, str],
+    make_settings: Callable[..., Settings],
+    redis_client: Redis,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """API as `api`, worker as `worker`: every command and Lua script of the pipeline
+    (lease, renew, commits, events, acks) must be allowed by the real ACL file."""
+    import asyncio
+
+    from app.worker import liveness
+    from app.worker.main import Worker
+
+    monkeypatch.setattr(liveness, "HEARTBEAT_FILE", tmp_path / "hb")
+    objects = tmp_path / "objects"
+    w_user, w_pass = worker_acl_user
+    worker = Worker(
+        make_settings(
+            redis_username=w_user,
+            redis_password=w_pass,
+            local_storage_dir=objects,
+            heartbeat_interval_seconds=1,
+            lease_ttl_ms=5_000,
+            sandbox_workers=1,
+        )
+    )
+    task = asyncio.create_task(worker.run())
+    a_user, a_pass = acl_user
+    try:
+        async with running_app(
+            make_settings, redis_username=a_user, redis_password=a_pass, local_storage_dir=objects
+        ) as (_app, client):
+            up = await client.post(
+                "/api/v1/documents",
+                data={"parser": "pypdf"},
+                files=files_part(("a.pdf", make_pdf("restricted users work"))),
+            )
+            assert up.status_code == 202, up.text
+            doc_id = up.json()["documents"][0]["id"]
+            for _ in range(120):
+                doc = (await client.get(f"/api/v1/documents/{doc_id}")).json()
+                if doc["status"] in {"completed", "failed"}:
+                    break
+                await asyncio.sleep(0.25)
+            assert doc["status"] == "completed", doc
+            pages = (await client.get(f"/api/v1/documents/{doc_id}/pages")).json()["pages"]
+            assert pages[0]["content"].strip() == "restricted users work"
+    finally:
+        worker.request_stop()
+        await asyncio.wait_for(task, timeout=30)

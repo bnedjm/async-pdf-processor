@@ -91,7 +91,19 @@
 - Idempotent replay and mismatch both behave as specified.
 - schemathesis is green.
 
-## M3 — Lane runtime & PyPDF lane
+## M3 — Lane runtime & PyPDF lane ✅ (PR, 2026-12-07)
+
+> **Implementation notes:**
+> - **Exit criteria met:**
+>   - Two real worker processes (`python -m app worker`) complete batches end to end.
+>   - Duplicate deliveries change nothing.
+>   - Corrupt and encrypted PDFs end `failed` and are dead-lettered.
+>   - A stale fence can't write, and a lost lease never re-claims.
+>   - A decompression bomb, a 1 GiB allocation, a busy loop and a hard crash are all contained by the sandbox.
+> - **The M2 lesson applied:** `test_acl.py` now also runs the **worker** as a Redis user built from the real ACL file, exercising every pipeline Lua script and stream command.
+> - **Samples:** `samples/` holds five PDFs from py-pdf/sample-files (CC BY-SA 4.0, see `samples/ATTRIBUTION.md`): 4- and 117-page text documents, an office file, an image-only PDF, and a password-protected PDF. CI's end-to-end job processes two of them in Docker.
+> - **Deferred, as planned:** reclaiming released jobs (M4), real summaries (M5), the Gemini parse lane (M6).
+
 
 **Deliverables:**
 

@@ -2,7 +2,7 @@
 
 An asynchronous PDF processing service. Users upload PDFs, choose a parser (**PyPDF** for plain text or **Gemini 3.1 Flash-Lite** for Markdown), and get back the content of every page plus a summary of each file. It's built with FastAPI, Redis Streams, SeaweedFS (S3) and Docker Compose, with a React frontend.
 
-> **Status:** M2 (ingestion API) is done: you can upload, read, list and delete documents. Workers that parse and summarise arrive in M3 and M5, so documents stay `queued` for now. See the [implementation plan](docs/07-implementation-plan.md).
+> **Status:** M3 is done: uploaded PDFs are parsed with **PyPDF** by the worker, in sandboxed processes, and reach `completed` with per-page text. Summaries arrive in M5, so documents finish with `summary_error: summarizer_unavailable` for now. Gemini parsing arrives in M6. See the [implementation plan](docs/07-implementation-plan.md).
 
 > **Data notice:** this project currently uses the **free tier** of the Gemini API. Google may use content sent to the free tier to improve its products, and human reviewers may read it. **Only upload public or non-sensitive documents.** See [ADR-0010](docs/adr/0010-llm-data-handling-policy.md).
 
@@ -51,6 +51,13 @@ curl -s -H "Authorization: Bearer $KEY" "$E/documents/<doc_id>/pages?offset=0&li
 curl -s -H "Authorization: Bearer $KEY" $E/documents/<doc_id>/content # all pages, once parsed
 curl -s -X DELETE -H "Authorization: Bearer $KEY" $E/batches/<batch_id>
 curl -s -H "Authorization: Bearer $KEY" $E/parsers                    # availability + data notice
+```
+
+Try it with the bundled samples (public test PDFs, CC BY-SA 4.0, see [samples/ATTRIBUTION.md](samples/ATTRIBUTION.md)):
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" -F parser=pypdf \
+     -F files=@samples/latex-4-pages.pdf -F files=@samples/geotopo-thesis-117-pages.pdf $E/documents
 ```
 
 Full reference: [docs/03-api-spec.md](docs/03-api-spec.md). Interactive docs: http://127.0.0.1:8000/docs (development).

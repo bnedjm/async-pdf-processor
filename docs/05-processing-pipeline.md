@@ -14,6 +14,9 @@ One `worker` container runs one asyncio process with these tasks:
 | **Shutdown handler** | SIGTERM → stop the readers, wait up to `SHUTDOWN_GRACE_SECONDS` for in-flight jobs, release the leases of jobs that didn't finish so they can be reclaimed quickly, then exit. |
 
 - **Consumer name:** `{hostname}-{pid}-{random4}`. Unique per process start.
+- **Lanes consumed:** a worker only starts readers for lanes that have a handler. Until M6, `parse_gemini` has none, so its jobs wait in the stream (the API only accepts `gemini` when an LLM is configured). Until M5, the `summarize` handler completes documents with `summary_error = summarizer_unavailable`, or `no_extractable_text` when there are no pages.
+- **Redelivery before M4:** jobs released after a transient failure, a missed deadline or a first sandbox kill stay pending. The reclaimer (M4) redelivers them.
+- **Redis connections:** the pool is sized as lanes (one blocking reader each) + total lane concurrency + 8.
 - **Removing dead consumers:** a consumer idle for more than 24 h with nothing pending is removed by the leader (`XGROUP DELCONSUMER`).
 
 ## 2. Lane job lifecycle
@@ -74,6 +77,7 @@ Exhausted transient failures and missed deadlines therefore come back as delayed
 
 See [ADR-0007](adr/0007-sandboxed-pdf-parsing.md).
 
+- **Start method:** children use `spawn`, never `fork`, so no event loop, threads, sockets or boto3 state are inherited. A fully broken pool (`BrokenProcessPool`) is rebuilt and reported as a `crash`.
 - **Process pool:** PDF parsing and splitting run in a `pebble.ProcessPool`. Each lane has `SANDBOX_WORKERS` processes, and each process is replaced after `SANDBOX_MAX_TASKS` tasks.
 - **Per-task timeout:** `SANDBOX_TIMEOUT_SECONDS` (120 s). On timeout, the child process is **killed**, not just abandoned.
 - **Child limits** (set with `resource.setrlimit` when the child starts):

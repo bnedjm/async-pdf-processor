@@ -44,3 +44,22 @@ def render_latest() -> tuple[bytes, str]:
         multiprocess.MultiProcessCollector(registry)  # type: ignore[no-untyped-call]
         return generate_latest(registry), CONTENT_TYPE_LATEST
     return generate_latest(), CONTENT_TYPE_LATEST
+
+
+# --- worker ---------------------------------------------------------------------------
+LANE_JOBS = Counter("lane_jobs_total", "Lane jobs by outcome", ["lane", "outcome"])
+LANE_JOB_DURATION = Histogram(
+    "lane_job_duration_seconds",
+    "Time from lease acquisition to commit/fail/release",
+    ["lane"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900),
+)
+LANE_QUEUE_WAIT = Histogram(
+    "lane_queue_wait_seconds",
+    "Time from enqueue to the start of processing",
+    ["lane"],
+    buckets=(0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900, 3600),
+)
+LANE_INFLIGHT = Gauge("lane_inflight", "Jobs in flight per lane", ["lane"])
+LEASE_LOST = Counter("lease_lost_total", "Jobs abandoned because the lease was lost", ["lane"])
+SANDBOX_KILLS = Counter("sandbox_kills_total", "Sandbox children killed or crashed", ["reason"])
