@@ -44,7 +44,30 @@
 
 **Note:** CI runs in GitHub's environment, which has Docker Hub and network access. It therefore covers the gaps of the author's sandbox (no registry pulls, no Gemini access) on every PR.
 
-## 4. Engineering conventions
+## 4. CI diagnostics conventions
+
+The author's sandbox can read **check-run annotations** through the GitHub API, but **not** Actions logs or artefacts. CI therefore makes every failure self-explanatory in annotations:
+
+| Job | On failure it emits |
+|---|---|
+| `image` | One annotation per fixable HIGH/CRITICAL trivy finding (`id severity :: target pkg installed -> fixed`) |
+| `e2e` | The failing smoke command and line (`trap … ERR`), `docker compose ps -a`, and the last 25 log lines of every service |
+| `backend` | ruff's GitHub output format (inline annotations); pytest failures in the summary |
+
+**Local equivalents** to run before pushing:
+
+| Tool | Command |
+|---|---|
+| actionlint | `uvx --from actionlint-py actionlint .github/workflows/ci.yml` |
+| hadolint | `hadolint --failure-threshold warning backend/Dockerfile` |
+| gitleaks 8.30.1 | `gitleaks git --redact .` |
+| shellcheck | `shellcheck -s sh infra/**/*.sh` |
+| nginx | `nginx -t` on the rendered templates |
+| Compose | `docker compose config --quiet` (dev and prod) |
+
+**Version pins:** every action, image and tool version is looked up (`git ls-remote --tags`, registry) before it's pinned, never guessed.
+
+## 5. Engineering conventions
 
 - **Python:**
   - Version 3.12, managed with `uv`.

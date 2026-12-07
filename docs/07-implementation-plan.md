@@ -30,7 +30,7 @@
 
 ## M1 — Foundations & delivery pipeline ✅ (PR #1)
 
-> **Delivered 2026-12-07.** CI is fully green, including the Compose stack end to end. Fixed while getting there: SeaweedFS replaced MinIO (ADR-0011); the storage readiness probe now works with List-only identities; `scripts/compose_wait.py` handles one-shot init jobs; trivy and Compose failures are reported as check annotations.
+> **Delivered 2026-12-07.** CI is fully green, including the Compose stack end to end, and **the product owner's local run is healthy**. The ten issues found along the way, three of them only on the product owner's machine, and the resulting process changes are in the [M1 retrospective](reviews/2026-12-07-m1-retrospective.md). Items carried into later milestones are listed there in §4.
 
 **Deliverables:**
 

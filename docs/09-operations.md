@@ -112,6 +112,7 @@ rename-command FLUSHALL ""         # in addition to ACLs
 latency-monitor-threshold 100
 ```
 
+- **Host setting:** `vm.overcommit_memory=1` on Redis hosts. Without it, background saves (RDB, AOF rewrite) can fail under memory pressure, and Redis logs a warning at start.
 - **High availability:** a primary with a replica and Sentinel, or a managed **non-cluster** service (e.g. Memorystore or ElastiCache with cluster mode disabled).
 - **Failover:** replication is asynchronous, so a failover can lose the last ~1 s. The reconciler re-drives documents left in an inconsistent state. Documents whose upload transaction was lost entirely return 404, and the client must retry; idempotency keys make that retry safe.
 - **When memory is full:** `noeviction` makes writes fail. The API maps that to `503 service_unavailable`, the alert fires, and nothing is silently lost.

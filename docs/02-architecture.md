@@ -137,6 +137,17 @@ async-pdf-processor/
 | Resource limits | none | CPU and memory limits on every service |
 | Logs | pretty-printed allowed | JSON only |
 
+**Start-up order** (enforced with `depends_on` conditions, never just "started"):
+
+1. `redis` healthy (`PING` as the `healthcheck` ACL user).
+2. `storage` healthy: SeaweedFS master, filer **and** the S3 port all respond. They start at different times; checking only the master caused a race in M1.
+3. `storage-init` exits 0: it waits for the filer, retries, and verifies the TTL took effect.
+4. `api` healthy, then `edge`. `worker` needs `redis` and `storage` healthy.
+
+Both `api` and `worker` declare the same `build:` with `pull_policy: build`. A service that only names a locally built image may be pulled from a registry before it has been built.
+
+Readiness of the whole stack: `python3 scripts/compose_wait.py`. `docker compose up --wait` treats successful one-shot jobs as failures.
+
 **Networks:**
 
 - `public`: edge only.

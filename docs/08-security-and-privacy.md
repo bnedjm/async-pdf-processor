@@ -51,6 +51,7 @@
 - Secrets are read from `*_FILE`.
 - Nothing secret is baked into images or written to logs.
 - Startup refuses default credentials in production.
+- Secret files: `./secrets` is `0700`. The files are `0644` because Compose bind-mounts them and the containers run as different non-root users (Redis `redis`, storage uid 1000, app uid 10001). With Docker Swarm or Kubernetes, use native secrets with per-service ownership instead.
 - `.env` is listed in `.gitignore`.
 - `scripts/create_api_key.py` prints the plaintext key **once** and stores only its hash.
 
