@@ -122,10 +122,13 @@ jobs:
           touch secrets/tls_cert.pem secrets/tls_key.pem
           docker compose -f docker-compose.yml -f compose.prod.yml config --quiet
       - name: up
-        run: docker compose up -d --build --wait --wait-timeout 180
+        run: |
+          trap 'echo "::error title=compose up failed::docker compose up did not become healthy"' ERR
+          docker compose up -d --build --wait --wait-timeout 180
       - name: smoke
         run: |
           set -euxo pipefail
+          trap 'echo "::error title=smoke check failed::line $LINENO: $BASH_COMMAND"' ERR
           curl -fsS http://localhost:8080/edge-health
           curl -fsS http://127.0.0.1:8000/health/ready | tee /tmp/ready.json
           grep -q '"status":"ok"' /tmp/ready.json
@@ -143,6 +146,14 @@ jobs:
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - name: diagnostics as annotations (readable via the checks API)
+        if: failure()
+        run: |
+          enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=compose ps::$(docker compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}' | enc)"
+          for svc in redis storage storage-init api worker edge; do
+            echo "::error title=logs ${svc}::$(docker compose logs --no-color --tail 25 "$svc" 2>&1 | cut -c1-300 | enc)"
+          done
       - name: logs
         if: always()
         run: docker compose logs --no-color > compose-logs.txt || true
