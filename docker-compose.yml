@@ -98,6 +98,7 @@ services:
     <<: *hardening
     build: { context: ./backend }
     image: async-pdf-processor:${IMAGE_TAG:-dev}
+    pull_policy: build
     command: ["api"]
     environment:
       <<: *app-env
@@ -123,7 +124,11 @@ services:
 
   worker:
     <<: *hardening
+    # Same build as `api` (identical context, so the second build is fully cached).
+    # Without its own `build:`, Compose may try to pull this local-only tag.
+    build: { context: ./backend }
     image: async-pdf-processor:${IMAGE_TAG:-dev}
+    pull_policy: build
     command: ["worker"]
     environment:
       <<: *app-env
@@ -139,7 +144,6 @@ services:
     depends_on:
       redis: { condition: service_healthy }
       storage: { condition: service_healthy }
-      api: { condition: service_started }  # shares the image built by `api`
     healthcheck:
       test: ["CMD", "python", "-m", "app", "healthcheck", "worker"]
       interval: 15s

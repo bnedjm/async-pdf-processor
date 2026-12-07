@@ -21,7 +21,10 @@ python3 scripts/compose_wait.py     # waits for healthy services + one-shot init
 | Edge (the public entry point) | http://localhost:8080 |
 | API directly (development only) | http://127.0.0.1:8000, Swagger UI at `/docs` |
 | Readiness | `curl http://127.0.0.1:8000/health/ready` |
-| S3 (SeaweedFS, development only) | http://127.0.0.1:8333 |
+| S3 (SeaweedFS, development only) | http://127.0.0.1:18333 |
+| Redis (development only) | `127.0.0.1:16379`, or `docker compose exec redis redis-cli --user ...` |
+
+Host ports can be changed in `.env` (`EDGE_PORT`, `API_PORT`, `REDIS_PORT`, `S3_PORT`) if they clash with something on your machine.
 
 Quick check through the edge (any `/api` call needs a key; unknown routes return Problem Details):
 

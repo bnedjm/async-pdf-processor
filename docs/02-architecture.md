@@ -129,7 +129,7 @@ async-pdf-processor/
 | Aspect | `development` (default override) | `production` (`compose.prod.yml`) |
 |---|---|---|
 | Auth | API keys (may be disabled with `AUTH_DISABLED=true`) | API keys required; startup fails if auth is disabled |
-| Published ports | edge 8080, api 8000, S3 8333, Redis 6379 | edge 443 only |
+| Published ports | edge 8080, api 8000, S3 18333, Redis 16379 (all bound to 127.0.0.1, overridable) | edge 443 only |
 | TLS | none | at the edge (certificate files mounted as secrets) |
 | Secrets | `.env` | Docker secrets via `*_FILE` variables |
 | Storage backend | `s3` (SeaweedFS) or `local` | `s3` only |
