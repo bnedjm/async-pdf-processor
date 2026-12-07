@@ -12,12 +12,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import __version__
 from app.api.auth import ApiKeyStore
 from app.api.errors import install_error_handlers
-from app.api.middleware import RequestContextMiddleware
-from app.api.routes import health
+from app.api.middleware import BodyLimitMiddleware, RequestContextMiddleware
+from app.api.routes import batches, documents, health, parsers
 from app.api.state import Services
 from app.config import Settings, get_settings
 from app.infra.redis.client import create_redis
 from app.infra.redis.scripts import ScriptRegistry
+from app.infra.redis.streams import ensure_groups
 from app.infra.storage.base import Storage
 from app.infra.storage.factory import create_storage
 from app.observability.logging import configure_logging
@@ -78,8 +79,9 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         app.state.services = services
         try:
             await services.scripts.load_all()
+            await ensure_groups(services.redis, services.repo.keys)
         except Exception:  # noqa: BLE001 - readiness retries; the process stays up
-            logger.warning("Lua scripts not loaded at startup; readiness will retry")
+            logger.warning("Redis setup incomplete at startup; readiness will retry")
         logger.info("api started", extra={"version": __version__})
         try:
             yield
@@ -97,6 +99,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     app.state.services = services
     install_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(documents.router)
+    app.include_router(batches.router)
+    app.include_router(parsers.router)
+    # Middleware: last added = outermost. Order: RequestContext > CORS > BodyLimit > app,
+    # so 413s still carry X-Request-ID and CORS headers.
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_request_bytes)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

@@ -35,12 +35,14 @@ RUN apt-get update \
  && apt-get -y --no-install-recommends upgrade \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 app \
- && useradd --system --uid 10001 --gid app --home-dir /nonexistent --shell /usr/sbin/nologin app
+ && useradd --system --uid 10001 --gid app --home-dir /nonexistent --shell /usr/sbin/nologin app \
+ && mkdir -p /spool && chown 10001:10001 /spool && chmod 0700 /spool
 COPY --from=build --chown=root:root /opt/venv /opt/venv
 USER 10001:10001
 WORKDIR /srv
 EXPOSE 8000 9100
-# /tmp must be writable (tmpfs in compose); everything else can be read-only.
+# /tmp must be writable (tmpfs in compose); /spool holds upload spool files (a volume
+# in compose, owned by the app user via this image directory); the rest is read-only.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
     CMD ["python", "-m", "app", "healthcheck", "api"]
 ENTRYPOINT ["python", "-m", "app"]

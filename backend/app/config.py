@@ -23,6 +23,8 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from app.domain.enums import Lane
+
 
 class AppEnv(StrEnum):
     DEVELOPMENT = "development"
@@ -43,12 +45,6 @@ class GeminiBackend(StrEnum):
 class GeminiBilling(StrEnum):
     UNPAID = "unpaid"
     PAID = "paid"
-
-
-class Lane(StrEnum):
-    PARSE_PYPDF = "parse_pypdf"
-    PARSE_GEMINI = "parse_gemini"
-    SUMMARIZE = "summarize"
 
 
 _PLACEHOLDER_SECRET_PREFIXES = ("change-me", "changeme", "minioadmin", "password")

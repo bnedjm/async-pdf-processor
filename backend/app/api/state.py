@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
 
@@ -10,6 +10,11 @@ from app.api.auth import ApiKeyStore
 from app.config import Settings
 from app.infra.redis.scripts import ScriptRegistry
 from app.infra.storage.base import Storage
+from app.repository import Repository
+from app.services.deletion import DeletionService
+from app.services.idempotency import IdempotencyStore
+from app.services.ingest import IngestService
+from app.services.ratelimit import UploadRateLimiter
 
 
 @dataclass
@@ -19,6 +24,20 @@ class Services:
     scripts: ScriptRegistry
     storage: Storage
     api_keys: ApiKeyStore | None  # None only when AUTH_DISABLED (development)
+    repo: Repository = field(init=False)
+    ingest: IngestService = field(init=False)
+    deletion: DeletionService = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.repo = Repository(self.redis, self.scripts, self.settings)
+        self.ingest = IngestService(
+            self.settings,
+            self.repo,
+            self.storage,
+            UploadRateLimiter(self.scripts, self.repo.keys, self.settings.api_uploads_per_minute),
+            IdempotencyStore(self.redis, self.repo.keys, self.settings.idempotency_ttl_seconds),
+        )
+        self.deletion = DeletionService(self.repo, self.storage)
 
     async def aclose(self) -> None:
         await self.storage.close()

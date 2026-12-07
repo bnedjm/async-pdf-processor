@@ -58,7 +58,14 @@
 - `/health/ready` returns `ok` locally (native Redis) and in CI (the full stack).
 - Production refuses to start with auth disabled or default credentials (tested).
 
-## M2 — Ingestion API
+## M2 — Ingestion API ✅ (PR #2)
+
+> **Implementation notes (2026-12-07):**
+> - **Security ordering:** the upload route parses its own form, so the API key and the rate limit are checked **before** any body byte is read. FastAPI's `File()` parameters would spool the whole body first. As a result, a replayed idempotent request still costs one rate-limit token (documented in [03](03-api-spec.md#admission-control)).
+> - **Bug caught before Docker:** Lua scripts call `TIME`, which the restricted Redis ACL users lacked (`@fast` only), so every upload would have failed in the stack. Fixed with `+time`. `tests/integration/test_acl.py` now runs the API flow as a Redis user built from the real ACL file, and CI's end-to-end job now uploads, reads and deletes through the edge.
+> - **Ahead of plan:** `cancel_document` (planned for M4) is implemented and used by `DELETE`. Consumer groups are created at id `0` (not `$`), so no job can be skipped whichever process starts first.
+> - **Spool:** uploads above 1 MB spool to a dedicated `TMPDIR` volume instead of the small `/tmp` tmpfs.
+
 
 **Deliverables:**
 

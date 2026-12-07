@@ -10,6 +10,7 @@ from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
 from app.api.deps import ServicesDep
+from app.infra.redis.streams import ensure_groups
 from app.observability.metrics import render_latest
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ async def ready(services: ServicesDep) -> JSONResponse:
     async def scripts() -> None:
         if not services.scripts.loaded:
             await services.scripts.load_all()
+            await ensure_groups(services.redis, services.repo.keys)
 
     await run("redis", services.redis.ping())
     if checks["redis"] == "ok":

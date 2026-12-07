@@ -26,6 +26,7 @@ dev = [
     "ruff>=0.8",
     "boto3-stubs[s3]>=1.35",
     "types-boto3>=1.0",
+    "schemathesis>=4",
 ]
 
 [build-system]

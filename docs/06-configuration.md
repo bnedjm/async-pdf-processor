@@ -117,6 +117,7 @@ In production the process won't start if any of these is true:
 | Variable | Default | Notes |
 |---|---|---|
 | `PROMETHEUS_MULTIPROC_DIR` | `/tmp/prometheus` (API only) | Set and wiped by `python -m app api` **before** `prometheus_client` is imported (it chooses its mode at import). The worker removes it: it's a single process |
+| `TMPDIR` | `/spool` (API, Compose) | Multipart uploads above 1 MB spool here. A named volume owned by the app user, so large uploads don't fill the `/tmp` tmpfs |
 | `WORKER_HEARTBEAT_FILE` | `/tmp/worker-heartbeat` | Touched by the worker after each successful Redis heartbeat; read by `python -m app healthcheck worker` |
 
 ## Compose-level variables (`.env`)

@@ -15,7 +15,7 @@
 | **Request id** | Every response has `X-Request-ID`, echoed from the request if valid, otherwise generated. It is also the `trace_id` in logs. |
 | **Errors** | RFC 9457 Problem Details, `Content-Type: application/problem+json` (see [Errors](#errors)). |
 | **Caching** | Result endpoints return `ETag` and `Cache-Control: no-store`, and honour `If-None-Match` → `304`. |
-| **Rate limits** | Every response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. A `429` also carries `Retry-After`. |
+| **Rate limits** | Rate-limited endpoints (currently uploads) return `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (IETF draft fields, seconds). A `429` also carries `Retry-After`. |
 | **Pagination** | Cursor-based: `?limit=` (default 50, max 200) and `?cursor=`; the response includes `next_cursor` (null at the end). |
 
 ## Endpoints
@@ -97,9 +97,10 @@ Limits are applied in layers, cheapest first, so oversized bodies are cut off be
    - Otherwise counts bytes as they arrive, and aborts with `413` as soon as the limit is crossed.
    - Bodies with a chunked transfer encoding are counted the same way.
 3. **Multipart parser:**
-   - `max_files = MAX_FILES_PER_REQUEST`.
+   - Hard bound `max_files = 2 × MAX_FILES_PER_REQUEST`. Beyond it: `400 malformed_request`. Between the business limit and the hard bound: `422 too_many_files`.
    - `max_fields = 5`.
    - Non-file fields may be at most 1 KB.
+   - Files above 1 MB spool to disk under `TMPDIR` (a dedicated volume in Compose, not the small `/tmp` tmpfs).
 4. **Per file:**
    - Size between 1 byte and `MAX_FILE_SIZE_MB`.
    - Must start with the `%PDF-` signature (the first 1024 bytes are checked). The client's declared content type is ignored.
@@ -108,11 +109,20 @@ Limits are applied in layers, cheapest first, so oversized bodies are cut off be
 
 ### Admission control
 
-| Check | Failure |
-|---|---|
-| Per-principal upload token bucket (`API_UPLOADS_PER_MINUTE`) | `429` `rate_limited` + `Retry-After` |
-| Global backpressure: sum of pending jobs in the target lane > `MAX_LANE_BACKLOG` | `503` `overloaded` + `Retry-After` |
-| `parser=gemini` when the LLM is unavailable or blocked by policy | `422` `parser_unavailable` |
+FastAPI normally reads multipart bodies **before** running dependencies. The upload route therefore parses the form itself, so the cheapest rejections happen before any body byte is read. Order of checks:
+
+| # | Check | Failure | Reads the body? |
+|---|---|---|---|
+| 1 | Body size (edge + middleware) | `413` `request_too_large` | No / partly |
+| 2 | API key | `401` `unauthenticated` | **No** |
+| 3 | Per-principal upload token bucket (`API_UPLOADS_PER_MINUTE`) | `429` `rate_limited` + `Retry-After` + `RateLimit-*` | **No** |
+| 4 | `Idempotency-Key` format | `422` `validation_error` | No |
+| 5 | Form, files and parser validation | `400` / `413` / `415` / `422` | Yes |
+| 6 | `parser=gemini` when no LLM is configured | `422` `parser_unavailable` | Yes |
+| 7 | Idempotency lookup (replay / mismatch / in progress) | `202` replay / `422` / `409` | Yes |
+| 8 | Lane backpressure: pending + undelivered jobs in the target lane ≥ `MAX_LANE_BACKLOG` | `503` `overloaded` + `Retry-After: 30` | Yes |
+
+A replayed request still costs one rate-limit token, because the limit runs before the body (and therefore the fingerprint) is known. That's a deliberate trade-off: floods are rejected without spooling.
 
 ### Idempotency
 
@@ -120,7 +130,9 @@ Limits are applied in layers, cheapest first, so oversized bodies are cut off be
 - **First request:** the API stores a fingerprint (SHA-256 of the parser plus each file's name, size and SHA-256) and, once done, the `202` response. Both are kept for 24 h.
 - **Same key, same fingerprint:** the stored response is returned again with header `Idempotent-Replayed: true`.
 - **Same key, different fingerprint:** `422` `idempotency_key_mismatch`.
-- **Same key while the first request is still running:** `409` `idempotency_in_progress` + `Retry-After: 1`.
+- **Same key while the first request is still running:** `409` `idempotency_in_progress` + `Retry-After: 1`. A pending claim expires after 5 minutes, so a crashed request can't block its key.
+- **First request failed** (validation, storage, backlog …): the claim is released, so the client can retry with the same key.
+- **Key format:** 1–255 printable ASCII characters, no spaces; otherwise `422` `validation_error`.
 
 ---
 
@@ -153,13 +165,17 @@ Limits are applied in layers, cheapest first, so oversized bodies are cut off be
     "created_at": "…", "parse_started_at": "…", "parse_finished_at": "…",
     "summary_started_at": "…", "finished_at": "…"
   },
+  "updated_at": "2026-12-07T14:05:31.420Z",
   "expires_at": "2026-12-08T14:05:31.420Z",
   "links": {
+    "self": "/api/v1/documents/…",
     "pages": "/api/v1/documents/…/pages",
     "content": "/api/v1/documents/…/content"
   }
 }
 ```
+
+Pages are never embedded here; use `/pages` or `/content`. The response has a weak `ETag` derived from `(id, status, updated_at, fence)`. `If-None-Match` with a matching tag gives `304`.
 
 **Field rules:**
 
@@ -178,6 +194,7 @@ Pages use offset pagination, because page numbers are dense and stable. `limit` 
 ```json
 {
   "document_id": "…",
+  "status": "completed",
   "content_format": "markdown",
   "page_count": 12,
   "offset": 0,
@@ -190,7 +207,7 @@ Pages use offset pagination, because page numbers are dense and stable. `limit` 
 
 ## `GET /api/v1/documents/{document_id}/content`
 
-- **Response:** `text/markdown; charset=utf-8` (or `text/plain` for PyPDF), with `Content-Disposition: attachment; filename="<name>.md"`.
+- **Response:** `text/markdown; charset=utf-8` (or `text/plain` for PyPDF), with `Content-Disposition: attachment; filename="<name>.md"; filename*=UTF-8''<name>.md` (`.txt` for PyPDF).
 - **Body:** the pages are separated by `\n\n---\n<!-- page N -->\n\n`.
 - **Not parsed yet:** `409` `not_ready`.
 
@@ -198,13 +215,15 @@ Pages use offset pagination, because page numbers are dense and stable. `limit` 
 
 - **`204 No Content`.**
 - **In-flight documents:** the status becomes `cancelled`, the lease is revoked (the worker's next fenced write fails and it gives up), and a `cancelled` event is appended.
-- **Erasure:** the Redis keys and the stored object are deleted. A document that is already gone still returns `204`, so `DELETE` is idempotent.
+- **Erasure:** the document's Redis keys and stored object are deleted, and a `deleted` event is appended to the batch's event stream. The batch's `document_count` drops by one. When the last document of a batch is deleted, the batch itself (hash, list, events, index entry) is removed too.
+- **Storage down:** the Redis data is still erased and the call returns `204`. The object stays in `idx:objects`, so the object sweeper deletes it later.
+- **Idempotent:** a document or batch that is already gone, or belongs to someone else, returns `204`.
 
 ---
 
 ## `GET /api/v1/batches?limit=&cursor=`
 
-Returns the caller's batches, newest first. Each item is `{batch_id, parser, created_at, document_count, status, counts}`.
+Returns the caller's batches, newest first. Each item is `{batch_id, parser, status, counts, created_at, document_count, links}`. The cursor is opaque (base64url of the last item's score and id) and stable while new batches arrive. An invalid cursor gives `400` `malformed_request`. Expired batches are skipped and lazily removed from the index.
 
 ## `GET /api/v1/batches/{batch_id}`
 
