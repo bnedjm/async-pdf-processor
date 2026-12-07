@@ -1,0 +1,2 @@
+# False positive: a fake test fixture value that looked high-entropy (replaced in a later commit).
+50966ee5120b0281ecc09924cc1f473583379447:backend/tests/unit/test_config.py:generic-api-key:16

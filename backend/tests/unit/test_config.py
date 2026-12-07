@@ -12,9 +12,9 @@ PROD_OK = {
     "app_env": "production",
     "log_format": "json",
     "storage_backend": "s3",
-    "s3_access_key": "api-7f3a9c",
-    "s3_secret_key": "c2VjcmV0LXZhbHVlLWZvci10ZXN0cw",
-    "redis_password": "r3dis-pw-for-tests",
+    "s3_access_key": "test-access-id",
+    "s3_secret_key": "test-secret-not-real",
+    "redis_password": "test-redis-not-real",
     "auth_disabled": False,
     "cors_origins": "https://pdf.example.com",
 }
