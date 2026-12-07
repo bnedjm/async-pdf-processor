@@ -1,0 +1,234 @@
+# 07 — Implementation plan
+
+- **Plan version:** v2. It was reworked after the [principal design review](reviews/2026-12-07-principal-design-review.md) to reach a production-grade bar.
+- **Approach:**
+  - The milestones follow the brief's priority order. Correctness, security and delivery practices are built in from M1 rather than added at the end.
+  - Each milestone leaves `main` releasable, demoable and green in CI.
+  - Every milestone ends with a short status note to the product owner.
+
+## Overview
+
+| Milestone | Theme | Brief priority | Review findings closed |
+|---|---|---|---|
+| M0 | Specs, review, plan ✅ | — | all (design) |
+| M1 | Foundations & delivery pipeline | 1 | R3, R7, R18, R19, R21, R22 |
+| M2 | Ingestion API | 1, 3 | R5, R6 (create), R12 (API), R14, R15, R16, R26, R27, R28 |
+| M3 | Lane runtime & PyPDF lane | 2, 3 | R1, R2, R8, R23, R24, R25 |
+| M4 | Recovery & failure handling | 3 | R6 (reconciler), R16 (cancel path) |
+| M5 | LLM platform & summarize lane | 4 | R4, R10, R11 (summary), R20, R29 |
+| M6 | Gemini parse lane | (parser 2) | R11, R12 (LLM) |
+| M7 | Realtime, observability, developer experience | display | R9, R17 |
+| M8 | Frontend | 6 | R13 (UI) |
+| M9 | Production readiness | all | verification of everything |
+
+---
+
+## M0 — Specs, review, plan ✅
+
+- **Deliverables:** `docs/` v2, ADR-0001…0010, the design review.
+- **Exit:** the product owner approves (including the open questions in the review).
+
+## M1 — Foundations & delivery pipeline
+
+**Deliverables:**
+
+- **Project setup:** repo layout ([02 §5](02-architecture.md#5-repository-layout)), `uv` project and lockfile, ruff, mypy strict, pre-commit.
+- **Config:** `config.py` with profiles, `*_FILE` secrets and the production startup guards.
+- **Observability base:** JSON logging with redaction, request ids, Prometheus metrics base, optional OpenTelemetry setup.
+- **API skeleton:**
+  - Domain errors mapped to RFC 9457 problem responses.
+  - App factory and health endpoints.
+  - API-key authentication: `api_keys` file, hashed keys, scopes, SIGHUP reload, dev bypass, plus `scripts/create_api_key.py`.
+- **Redis:** client factory (ACL users, TLS), Lua loader with `NOSCRIPT` recovery.
+- **Storage:** `Storage` protocol; `S3Storage` (bounded thread pool, SHA-256, server-side encryption); `LocalStorage` (development only).
+- **Containers:**
+  - Hardened `backend/Dockerfile`: multi-stage, non-root, runs on a read-only filesystem, has a health check.
+  - Compose: `docker-compose.yml` (base), override (development), `compose.prod.yml` (production).
+  - `infra/redis/redis.conf` + ACL file.
+  - `infra/minio/init.sh`: bucket, encryption, lifecycle rule, users and policies.
+  - `infra/nginx` edge.
+- **CI:** GitHub Actions `ci.yml` with lint, types, tests (Redis and MinIO services), pip-audit, hadolint, image build and trivy, gitleaks.
+
+**Exit criteria:**
+
+- CI green on GitHub.
+- `docker compose config` validates for every profile.
+- `/health/ready` returns `ok` locally (native Redis) and in CI (the full stack).
+- Production refuses to start with auth disabled or default credentials (tested).
+
+## M2 — Ingestion API
+
+**Deliverables:**
+
+- **Upload path:**
+  - Request-size middleware: `Content-Length` check and byte counting as the body arrives.
+  - Multipart limits; file checks (`%PDF-` signature, size, filename sanitising).
+  - Admission control: per-principal token bucket, lane backlog shedding.
+  - Idempotency keys.
+  - Storage upload with SHA-256.
+  - **One `MULTI` that creates the records and `XADD`s the jobs and events.**
+- **Reads:**
+  - Document (with ETag), pages (paginated), content download.
+  - Batch, batch list (cursor).
+  - `/parsers`.
+- **Deletion:** `DELETE` document and batch (erasure; in-flight cancellation is completed in M4).
+- **Ids:** UUIDv7.
+
+**Exit criteria:**
+
+- API tests for every row of the [03](03-api-spec.md) status table.
+- 50 parallel uploads → 50 × `202`, exactly 50 jobs, no partial records.
+- An oversized body is rejected **before** it's fully read (asserted with a slow streaming client).
+- Idempotent replay and mismatch both behave as specified.
+- schemathesis is green.
+
+## M3 — Lane runtime & PyPDF lane
+
+**Deliverables:**
+
+- **Lane runner:** reader that fetches only for free slots; per-lane concurrency and deadlines; consumer naming; group creation; graceful shutdown.
+- **Lua scripts:** `lease_acquire`, `lease_renew`, `commit_parse`, `commit_summary`, `release_lease`, `fail_document`. Stage guards and schema N/N-1 handling.
+- **Heartbeat:** lease renewal and liveness key.
+- **Sandbox:** pebble process pool with resource limits, hard kill and recycling.
+- **PyPDF parser.**
+- **Summarize lane:** stub that commits `summarizer_unavailable` until M5.
+- **Events:** written by the commit scripts.
+- **Samples and fixtures:** public-domain sample PDFs plus the malicious fixture corpus.
+
+**Exit criteria:**
+
+- Integration test: API with two worker processes on real Redis 7; three PDFs reach `completed` with correct per-page text.
+- Lua tests: a stale fence can't write; renewing a lost lease returns `LOST` and doesn't reclaim the job.
+- Sandbox test: a decompression bomb is killed within the timeout and the worker survives.
+
+## M4 — Recovery & failure handling
+
+**Deliverables:**
+
+- **Reclaimer:** `XPENDING IDLE` → check the lease → `XCLAIM`, with the max-delivery rules per lane.
+- **Dead letters:** `stream:dead`; admin endpoints (`/admin/queues`, dead-letter list and replay); `scripts/dlq.py`.
+- **Reconciler:** leader election and the `idx:inflight` sweep.
+- **Cancellation:** `cancel_document` script wired into `DELETE`.
+- **Error taxonomy:** complete, with sandbox-kill escalation.
+
+**Exit criteria (chaos tests):**
+
+- `kill -9` during a parse → the job is reclaimed and completed **exactly once** (fence = 2, the final state is correct).
+- `SIGSTOP` past the lease → the resumed worker's commit is rejected.
+- A job that always crashes → `failed/max_deliveries_exceeded` and present in `stream:dead`.
+- Deleting mid-parse → status `cancelled`, then erased, and the worker aborts.
+- A job artificially dropped → the reconciler re-drives it.
+
+## M5 — LLM platform & summarize lane
+
+**Deliverables:**
+
+- **`GeminiClient`:** AI Studio and Vertex backends; maps errors and `finish_reason` values to our error classes; retries honouring the provider's delay; reconciles token usage.
+- **Rate limits:** Lua token buckets for RPM and TPM; RPD counter keyed by the Pacific-time date.
+- **Circuit breaker:** with a half-open probe; lanes pause while it's open.
+- **Data policy guard:** the `GEMINI_BILLING` and production rules, plus the data notice in `/parsers`.
+- **Prompts:** versioned files (`prompts/summary_v1.md`); `model` and `prompt_version` recorded.
+- **Summarizer:** single pass and map-reduce, plus empty-text handling.
+
+**Exit criteria:**
+
+- Fake-client tests cover:
+  - 429 with retry info, then success.
+  - The circuit opening, then pausing a lane, then the half-open probe.
+  - Two simulated workers never exceeding RPM or TPM together (property test against Redis).
+  - The map-reduce split.
+  - `SAFETY` → `llm_blocked`.
+- **Live smoke test passes** with a real key: run by you locally or by CI nightly.
+
+## M6 — Gemini parse lane
+
+**Deliverables:**
+
+- Sandboxed chunk planning: by page count and by bytes, plus a single-page size check.
+- Structured output, validation, retrying a chunk once, falling back to one call per page.
+- `MAX_TOKENS` splitting, per-page safety fallback with warnings.
+- Chunks processed in parallel through the limiter; enforcement of `MAX_RESULT_BYTES`.
+
+**Exit criteria:**
+
+- Fake-client tests:
+  - 25 pages → chunks of 10, 10 and 5, numbered correctly.
+  - A wrong count → fallback.
+  - `MAX_TOKENS` → split.
+  - An oversized chunk → halved.
+  - Every page blocked → permanent error.
+- **Live smoke test:** the sample PDFs produce sensible Markdown.
+
+## M7 — Realtime, observability, developer experience
+
+**Deliverables:**
+
+- **SSE:** reads the per-batch event stream with `XREAD`; snapshot handling; `Last-Event-ID` resume; pings; connection cap → `503`.
+- **Metrics:** the full catalogue ([09 §1](09-operations.md#1-telemetry)), with queue gauges sampled by the leader.
+- **Tracing:** carried from the upload through the stream messages to the workers.
+- **`observability` Compose profile:** Prometheus, Grafana dashboard, alert rules.
+- **Developer experience:**
+  - Runbooks.
+  - `scripts/demo.sh` (curl).
+  - Postman collection.
+  - Full `README.md`: quick start, how to get the Gemini key and set the limits, the demo, architecture overview, troubleshooting.
+
+**Exit criteria:**
+
+- SSE tests: snapshot → events → `complete`; resume after a disconnect with no gaps.
+- The dashboard loads in the profile.
+- The demo script is green in CI end to end.
+
+## M8 — Frontend
+
+**Deliverables:**
+
+- **Stack:** Vite + React + TypeScript (strict).
+- **Screens and flows:**
+  - API-key entry (kept in session storage).
+  - Data notice from `/parsers`.
+  - Drag-and-drop multi-file upload, with client-side checks that mirror the server limits.
+  - Parser picker.
+  - Batch history (`GET /batches`).
+  - Batch view: one card per document with a progress badge, the summary, and paginated pages.
+- **Live updates:** fetch-based SSE with `Last-Event-ID` resume, falling back to polling with `ETag`.
+- **Safe rendering:** Markdown via `react-markdown` + `remark-gfm` with no raw HTML and sanitised links; plain text for PyPDF.
+- **Accessibility:** keyboard navigation, ARIA live region for status changes.
+- **Serving:** the edge serves the build with CSP.
+
+**Exit criteria:**
+
+- `tsc`, eslint and vitest green, including XSS fixture tests.
+- Playwright smoke test (upload → completed) green in the CI end-to-end job.
+
+## M9 — Production readiness
+
+- **Load test** against the SLOs; tune pool sizes and concurrency; record the results in `docs/reviews/`.
+- **Security pass:** go through the threat-model checklist; scans clean; confirm the production startup guards.
+- **Independent code review:** a fresh reviewer checks the code against the specs and the brief; every finding is fixed or recorded as an accepted risk.
+- **Operational readiness:** alerts tested by firing them on purpose, runbooks walked through, backup and restore rehearsed on Redis.
+- **First live run with you:** a checklist plus a section on known limitations and next steps:
+  - OIDC
+  - OCR fallback for pages without text
+  - Redis Cluster sharding by lane
+  - Kubernetes manifests
+
+---
+
+## Verification matrix
+
+| What | Author's sandbox (Redis 7 native, PyPI and npm; no registries, no Gemini) | GitHub CI | You (live) |
+|---|---|---|---|
+| API, auth, limits, idempotency | ✅ | ✅ | — |
+| Lua scripts, lanes, fencing, chaos | ✅ real Redis 7 | ✅ | — |
+| S3 storage | ✅ moto | ✅ MinIO | ✅ |
+| Sandbox / malicious corpus | ✅ | ✅ | — |
+| Docker images, Compose, edge, end to end | ⚠️ config validation only | ✅ full stack | ✅ |
+| Gemini parse and summary | ✅ fake client | ✅ fake + nightly live (if the secret is set) | ✅ **with your key** |
+| Frontend | ✅ build, unit tests, run against the local API | ✅ Playwright | ✅ |
+
+## Working agreements
+
+- Conventional commits. Each milestone is delivered as one or more PRs into `main` with CI green.
+- Specs change in the same PR as the behaviour they describe. New decisions get a new ADR.
+- Risks or scope changes found during implementation are raised with you immediately, not at the end of a milestone.

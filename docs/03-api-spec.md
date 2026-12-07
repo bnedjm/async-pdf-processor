@@ -1,0 +1,324 @@
+# 03 — API specification
+
+- **Base path:** `/api/v1`. JSON (UTF-8) everywhere, except the multipart upload, the SSE stream and the Markdown download.
+- **Generated schema:** `/openapi.json`, with Swagger UI at `/docs` (Swagger UI is disabled in production). The generated schema must match this document; contract tests enforce it ([10](10-testing-and-delivery.md)).
+- **Versioning:** URI major version. Within `v1`, changes are additive only.
+
+## Conventions
+
+| Concern | Rule |
+|---|---|
+| **Auth** | `Authorization: Bearer <api_key>` on every `/api/*` route. `/health/*` and `/metrics` are not under `/api` and aren't exposed by the edge in production. |
+| **Ownership** | Batches and documents belong to the principal that created them. Requesting another principal's resource returns **404**, not 403, so ids can't be probed. |
+| **Ids** | UUIDv7 (time-ordered), as strings. |
+| **Times** | RFC 3339 UTC with milliseconds. |
+| **Request id** | Every response has `X-Request-ID`, echoed from the request if valid, otherwise generated. It is also the `trace_id` in logs. |
+| **Errors** | RFC 9457 Problem Details, `Content-Type: application/problem+json` (see [Errors](#errors)). |
+| **Caching** | Result endpoints return `ETag` and `Cache-Control: no-store`, and honour `If-None-Match` → `304`. |
+| **Rate limits** | Every response carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. A `429` also carries `Retry-After`. |
+| **Pagination** | Cursor-based: `?limit=` (default 50, max 200) and `?cursor=`; the response includes `next_cursor` (null at the end). |
+
+## Endpoints
+
+| Method | Path | Scope | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/documents` | user | Upload 1..N PDFs (creates a batch) |
+| `GET` | `/api/v1/batches` | user | List the caller's batches (newest first) |
+| `GET` | `/api/v1/batches/{batch_id}` | user | Batch status and documents (without pages) |
+| `GET` | `/api/v1/batches/{batch_id}/events` | user | SSE stream for the batch (resumable) |
+| `DELETE` | `/api/v1/batches/{batch_id}` | user | Cancel and erase every document in the batch |
+| `GET` | `/api/v1/documents/{document_id}` | user | Document status, metadata and summary |
+| `GET` | `/api/v1/documents/{document_id}/pages` | user | Paginated page content |
+| `GET` | `/api/v1/documents/{document_id}/content` | user | All pages as one `text/markdown` (or `text/plain`) download |
+| `DELETE` | `/api/v1/documents/{document_id}` | user | Cancel if in flight, then erase data and object |
+| `GET` | `/api/v1/parsers` | user | Available parsers, LLM backend and data notice |
+| `GET` | `/api/v1/admin/queues` | admin | Per-lane stream statistics |
+| `GET` | `/api/v1/admin/dead-letters` | admin | Browse dead-lettered jobs |
+| `POST` | `/api/v1/admin/dead-letters/{entry_id}/replay` | admin | Re-enqueue a dead-lettered job |
+| `GET` | `/health/live` | none | Liveness |
+| `GET` | `/health/ready` | none | Readiness (Redis, storage, scripts loaded) |
+| `GET` | `/metrics` | none (internal port) | Prometheus metrics |
+
+---
+
+## `POST /api/v1/documents`
+
+**Request:** `multipart/form-data`
+
+| Part | Type | Required | Notes |
+|---|---|---|---|
+| `files` | file, repeatable | yes | 1..`MAX_FILES_PER_REQUEST` |
+| `parser` | string | yes | `pypdf` \| `gemini` |
+
+**Headers:**
+
+- `Idempotency-Key` (optional): 1–255 printable ASCII characters. See [Idempotency](#idempotency).
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" \
+     -H "Idempotency-Key: $(uuidgen)" \
+     -F parser=pypdf \
+     -F files=@samples/report.pdf \
+     -F files=@samples/paper.pdf \
+     http://localhost:8080/api/v1/documents
+```
+
+**`202 Accepted`.** The `Location` header points to `/api/v1/batches/{batch_id}`.
+
+```json
+{
+  "batch_id": "01938f5e-6a1c-7c2e-9a51-2a8f0e0f7c11",
+  "parser": "pypdf",
+  "created_at": "2026-12-07T14:05:12.311Z",
+  "documents": [
+    {
+      "id": "01938f5e-6a20-7b11-8d2f-5c0e…",
+      "filename": "report.pdf",
+      "size_bytes": 482113,
+      "sha256": "9f2c…",
+      "status": "queued",
+      "links": { "self": "/api/v1/documents/01938f5e-6a20-…" }
+    }
+  ],
+  "links": {
+    "self": "/api/v1/batches/01938f5e-6a1c-…",
+    "events": "/api/v1/batches/01938f5e-6a1c-…/events"
+  }
+}
+```
+
+### Upload limits
+
+Limits are applied in layers, cheapest first, so oversized bodies are cut off before they're read in full:
+
+1. **Edge:** `client_max_body_size = MAX_REQUEST_MB`.
+2. **API middleware:**
+   - Rejects a `Content-Length` above `MAX_REQUEST_MB` immediately.
+   - Otherwise counts bytes as they arrive, and aborts with `413` as soon as the limit is crossed.
+   - Bodies with a chunked transfer encoding are counted the same way.
+3. **Multipart parser:**
+   - `max_files = MAX_FILES_PER_REQUEST`.
+   - `max_fields = 5`.
+   - Non-file fields may be at most 1 KB.
+4. **Per file:**
+   - Size between 1 byte and `MAX_FILE_SIZE_MB`.
+   - Must start with the `%PDF-` signature (the first 1024 bytes are checked). The client's declared content type is ignored.
+   - The filename is sanitised (path stripped, control characters removed, at most 255 bytes) and used only for display.
+5. **Whole request:** every check runs before anything is stored. Any failure rejects the whole request, and nothing is stored or queued.
+
+### Admission control
+
+| Check | Failure |
+|---|---|
+| Per-principal upload token bucket (`API_UPLOADS_PER_MINUTE`) | `429` `rate_limited` + `Retry-After` |
+| Global backpressure: sum of pending jobs in the target lane > `MAX_LANE_BACKLOG` | `503` `overloaded` + `Retry-After` |
+| `parser=gemini` when the LLM is unavailable or blocked by policy | `422` `parser_unavailable` |
+
+### Idempotency
+
+- **Scope:** the key is per principal, so `(principal, Idempotency-Key)` identifies a request.
+- **First request:** the API stores a fingerprint (SHA-256 of the parser plus each file's name, size and SHA-256) and, once done, the `202` response. Both are kept for 24 h.
+- **Same key, same fingerprint:** the stored response is returned again with header `Idempotent-Replayed: true`.
+- **Same key, different fingerprint:** `422` `idempotency_key_mismatch`.
+- **Same key while the first request is still running:** `409` `idempotency_in_progress` + `Retry-After: 1`.
+
+---
+
+## `GET /api/v1/documents/{document_id}`
+
+**`200 OK`**
+
+```json
+{
+  "id": "01938f5e-6a20-…",
+  "batch_id": "01938f5e-6a1c-…",
+  "filename": "report.pdf",
+  "parser": "gemini",
+  "status": "completed",
+  "content_format": "markdown",
+  "size_bytes": 482113,
+  "sha256": "9f2c…",
+  "page_count": 12,
+  "summary": "**Overview.** …\n\n- Key point 1\n- Key point 2",
+  "summary_error": null,
+  "error": null,
+  "warnings": [],
+  "processing": {
+    "model": "gemini-3.1-flash-lite",
+    "prompt_version": "parse-v1/summary-v1",
+    "parser_version": "gemini-parser/1",
+    "deliveries": 1
+  },
+  "timings": {
+    "created_at": "…", "parse_started_at": "…", "parse_finished_at": "…",
+    "summary_started_at": "…", "finished_at": "…"
+  },
+  "expires_at": "2026-12-08T14:05:31.420Z",
+  "links": {
+    "pages": "/api/v1/documents/…/pages",
+    "content": "/api/v1/documents/…/content"
+  }
+}
+```
+
+**Field rules:**
+
+- `summary` is `null` until the document is `completed`. It stays `null` when summarisation failed, in which case `summary_error` is set to one of:
+  - `no_extractable_text`
+  - `summarizer_unavailable`
+  - `llm_blocked`
+  - `llm_unavailable`
+- `error` is set only when `status = failed`: `{ "code": "...", "message": "..." }`. The codes are listed in [05 §10](05-processing-pipeline.md#10-error-taxonomy).
+- `warnings` holds non-fatal notes, for example `pages_without_text:[3,4]` or `page_extract_failed:[7]`.
+
+## `GET /api/v1/documents/{document_id}/pages?offset=0&limit=20`
+
+Pages use offset pagination, because page numbers are dense and stable. `limit` is at most 100.
+
+```json
+{
+  "document_id": "…",
+  "content_format": "markdown",
+  "page_count": 12,
+  "offset": 0,
+  "limit": 20,
+  "pages": [ { "page_number": 1, "content": "# Annual Report\n…" } ]
+}
+```
+
+- Before parsing finishes, the response is `200` with `pages: []` and the current status in the `X-Document-Status` header.
+
+## `GET /api/v1/documents/{document_id}/content`
+
+- **Response:** `text/markdown; charset=utf-8` (or `text/plain` for PyPDF), with `Content-Disposition: attachment; filename="<name>.md"`.
+- **Body:** the pages are separated by `\n\n---\n<!-- page N -->\n\n`.
+- **Not parsed yet:** `409` `not_ready`.
+
+## `DELETE /api/v1/documents/{document_id}` · `DELETE /api/v1/batches/{batch_id}`
+
+- **`204 No Content`.**
+- **In-flight documents:** the status becomes `cancelled`, the lease is revoked (the worker's next fenced write fails and it gives up), and a `cancelled` event is appended.
+- **Erasure:** the Redis keys and the stored object are deleted. A document that is already gone still returns `204`, so `DELETE` is idempotent.
+
+---
+
+## `GET /api/v1/batches?limit=&cursor=`
+
+Returns the caller's batches, newest first. Each item is `{batch_id, parser, created_at, document_count, status, counts}`.
+
+## `GET /api/v1/batches/{batch_id}`
+
+```json
+{
+  "batch_id": "…",
+  "parser": "gemini",
+  "status": "processing",
+  "counts": { "queued": 1, "parsing": 0, "summarizing": 1, "completed": 1, "failed": 0, "cancelled": 0 },
+  "created_at": "…",
+  "last_event_id": "1733580331420-0",
+  "documents": [ { "…": "document objects without pages" } ]
+}
+```
+
+**Batch `status`, worked out from its documents:**
+
+| Status | When |
+|---|---|
+| `queued` | Every document is queued |
+| `processing` | Some document isn't finished |
+| `completed` | Every document completed |
+| `partially_failed` | Every document is finished, and some failed or were cancelled |
+| `failed` | Every document failed |
+| `cancelled` | Every document was cancelled |
+
+## `GET /api/v1/batches/{batch_id}/events` (SSE) — [ADR-0008](adr/0008-event-streams-for-sse.md)
+
+- **Format:** `text/event-stream`; headers `Cache-Control: no-store` and `X-Accel-Buffering: no`.
+- **Fresh connection** (no `Last-Event-ID` header and no `?last_event_id=` parameter):
+  - The server sends `event: snapshot`, which contains the batch object, including its `last_event_id`.
+  - It then streams events newer than that id.
+- **Resuming:** the server replays events after the given id from the batch's event stream.
+  - If the id is older than the trimmed history, the server sends a `snapshot` first.
+- **Event types:**
+  - `document`: a status change.
+
+    ```
+    id: 1733580331420-0
+    event: document
+    data: {"id":"…","status":"summarizing","page_count":12,"updated_at":"…"}
+    ```
+
+  - `complete`: sent when every document is in a terminal state. It carries the final snapshot, and the stream then closes.
+  - `: ping` comment lines every `SSE_PING_SECONDS` (15).
+- **Auth:** browsers can't add headers with `EventSource`, so the UI uses a fetch-based SSE client that can send `Authorization`. Query-string tokens aren't accepted, because they leak into logs.
+- **Connection cap:** once a process holds more than `SSE_MAX_CONNECTIONS` streams, new ones get `503` + `Retry-After` and clients fall back to polling.
+
+---
+
+## `GET /api/v1/parsers`
+
+```json
+{
+  "parsers": [
+    { "id": "pypdf",  "label": "PyPDF (text)", "output": "text", "available": true },
+    { "id": "gemini", "label": "Gemini 3.1 Flash-Lite (markdown)", "output": "markdown",
+      "available": true }
+  ],
+  "llm": {
+    "backend": "ai_studio",
+    "model": "gemini-3.1-flash-lite",
+    "available": true,
+    "circuit": "closed",
+    "data_notice": "Documents parsed with Gemini and all summaries are sent to Google (unpaid tier: content may be used to improve Google products and reviewed by humans). Do not upload sensitive documents."
+  }
+}
+```
+
+## Admin endpoints
+
+- **`GET /admin/queues`:** for each lane, the stream length, pending count, group `lag` (Redis 7), age of the oldest pending job, consumers with their idle times, and the circuit state.
+- **`GET /admin/dead-letters?lane=&limit=&cursor=`:** dead-letter entries with `doc_id`, `lane`, `error_code`, `deliveries`, `failed_at`.
+- **`POST /admin/dead-letters/{entry_id}/replay`:**
+  - Puts the document back into its lane with status `queued` or `summarizing` (fence unchanged), re-adds it to the in-flight index and appends an event.
+  - Responds `202`.
+  - Fails with `409` `not_replayable` if the document has been deleted or has expired.
+
+## Health
+
+| Endpoint | Behaviour |
+|---|---|
+| `GET /health/live` | `200 {"status":"ok"}` whenever the event loop is responsive |
+| `GET /health/ready` | Checks Redis `PING`, Lua scripts loaded, storage `HeadBucket`; each with a 1 s timeout. Returns `200` with per-check results, or `503` naming the check that failed. |
+
+---
+
+## Errors
+
+Every error is an RFC 9457 Problem Details document:
+
+```json
+{
+  "type": "/problems/file-too-large",
+  "title": "File too large",
+  "status": 413,
+  "detail": "report.pdf is 31.2 MB; the per-file limit is 20 MB.",
+  "instance": "/api/v1/documents",
+  "code": "file_too_large",
+  "request_id": "b6a1…",
+  "errors": [ { "file": "report.pdf", "limit_mb": 20 } ]
+}
+```
+
+| Status | `code` values |
+|---|---|
+| 400 | `malformed_request` (broken multipart, bad cursor) |
+| 401 | `unauthenticated` |
+| 403 | `forbidden` (missing admin scope) |
+| 404 | `document_not_found`, `batch_not_found` (also for other principals' resources), `dead_letter_not_found` |
+| 409 | `idempotency_in_progress`, `not_ready`, `not_replayable` |
+| 413 | `request_too_large`, `file_too_large` |
+| 415 | `unsupported_media_type` |
+| 422 | `validation_error`, `too_many_files`, `empty_file`, `parser_unavailable`, `idempotency_key_mismatch` |
+| 429 | `rate_limited` |
+| 500 | `internal_error` (no details leaked; quote the `request_id`) |
+| 503 | `overloaded`, `service_unavailable`, `sse_capacity` |
