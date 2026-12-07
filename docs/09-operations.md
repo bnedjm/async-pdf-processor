@@ -119,7 +119,7 @@ latency-monitor-threshold 100
 ## 6. Backup and disaster recovery
 
 - **Redis:** RDB snapshot every hour (kept 24 h) plus AOF. RPO ≤ 1 s for a process crash and ≤ 1 h if the disk is lost. RTO target: 15 min.
-- **MinIO:** objects only last 24 h, so there are no backups, by design. A lost object makes its jobs fail with `object_not_found`.
+- **Object storage (SeaweedFS):** objects only last 24 h, so there are no backups, by design. A lost object makes its jobs fail with `object_not_found`.
 - **Why this is acceptable:** results are temporary and can be regenerated while the source PDF still exists. This is documented as acceptable for the product.
 
 ## 7. Deployments
@@ -127,7 +127,7 @@ latency-monitor-threshold 100
 - **Rolling restart:** start the new workers before stopping the old ones. Old workers drain on SIGTERM (within the grace period); work they didn't finish is reclaimed through the lease.
 - **Message compatibility:** `schema_version` N and N-1 are accepted, so mixed-version fleets are safe for one release.
 - **Lua scripts:** versioned by content hash (SHA) and loaded at startup, so old and new code can run their own versions side by side.
-- **Configuration** changes go through environment and secrets; API keys reload on `SIGHUP`.
+- **Configuration** changes go through environment and secrets; API keys are reloaded automatically when the key file changes (checked every `API_KEYS_RELOAD_SECONDS`, 30 s by default).
 
 ## 8. Runbooks (`docs/runbooks/`, written in M7)
 
@@ -138,4 +138,4 @@ latency-monitor-threshold 100
 | `llm-quota-exhausted.md` | Confirm in AI Studio, lower `GEMINI_RPM` or raise the tier; pending work resumes when the circuit closes |
 | `poison-pdf.md` | Find the `sha256`, check `sandbox_kills_total`, confirm it's dead-lettered, optionally block that hash |
 | `redis-memory-high.md` | Find large keys (`MEMORY USAGE`, `--bigkeys`), lower the TTL, scale `maxmemory`, shed uploads |
-| `rotate-secrets.md` | API keys, Gemini key, MinIO users, Redis ACL passwords |
+| `rotate-secrets.md` | API keys, Gemini key, S3 identities, Redis ACL passwords |

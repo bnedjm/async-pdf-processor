@@ -38,16 +38,16 @@
 - **API skeleton:**
   - Domain errors mapped to RFC 9457 problem responses.
   - App factory and health endpoints.
-  - API-key authentication: `api_keys` file, hashed keys, scopes, SIGHUP reload, dev bypass, plus `scripts/create_api_key.py`.
+  - API-key authentication: `api_keys` file, hashed keys, scopes, reload when the file changes, dev bypass, plus `scripts/create_api_key.py`.
 - **Redis:** client factory (ACL users, TLS), Lua loader with `NOSCRIPT` recovery.
 - **Storage:** `Storage` protocol; `S3Storage` (bounded thread pool, SHA-256, server-side encryption); `LocalStorage` (development only).
 - **Containers:**
   - Hardened `backend/Dockerfile`: multi-stage, non-root, runs on a read-only filesystem, has a health check.
   - Compose: `docker-compose.yml` (base), override (development), `compose.prod.yml` (production).
   - `infra/redis/redis.conf` + ACL file.
-  - `infra/minio/init.sh`: bucket, encryption, lifecycle rule, users and policies.
+  - `infra/storage/`: SeaweedFS identities template (api and worker identities scoped to the bucket), bucket created at startup, TTL backup.
   - `infra/nginx` edge.
-- **CI:** GitHub Actions `ci.yml` with lint, types, tests (Redis and MinIO services), pip-audit, hadolint, image build and trivy, gitleaks.
+- **CI:** GitHub Actions `ci.yml` with lint, types, tests (Redis service; S3 via moto), pip-audit, hadolint, image build and trivy, gitleaks.
 
 **Exit criteria:**
 
@@ -221,7 +221,7 @@
 |---|---|---|---|
 | API, auth, limits, idempotency | ✅ | ✅ | — |
 | Lua scripts, lanes, fencing, chaos | ✅ real Redis 7 | ✅ | — |
-| S3 storage | ✅ moto | ✅ MinIO | ✅ |
+| S3 storage | ✅ moto | ✅ SeaweedFS (end to end) | ✅ |
 | Sandbox / malicious corpus | ✅ | ✅ | — |
 | Docker images, Compose, edge, end to end | ⚠️ config validation only | ✅ full stack | ✅ |
 | Gemini parse and summary | ✅ fake client | ✅ fake + nightly live (if the secret is set) | ✅ **with your key** |

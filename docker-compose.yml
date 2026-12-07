@@ -1,0 +1,187 @@
+# Base stack (docs/02-architecture.md). Development overrides are in
+# docker-compose.override.yml (auto-loaded); production in compose.prod.yml:
+#   docker compose -f docker-compose.yml -f compose.prod.yml up -d
+#
+# Secrets are files under ./secrets (create them with `python3 scripts/init_secrets.py`).
+
+name: async-pdf-processor
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: json
+  REDIS_URL: redis://redis:6379/0
+  STORAGE_BACKEND: s3
+  S3_ENDPOINT_URL: http://storage:8333
+  S3_BUCKET: ${S3_BUCKET:-documents}
+  RESULT_TTL_SECONDS: ${RESULT_TTL_SECONDS:-86400}
+  UPLOAD_RETENTION_SECONDS: ${UPLOAD_RETENTION_SECONDS:-86400}
+  GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
+  GEMINI_BILLING: ${GEMINI_BILLING:-unpaid}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+  GEMINI_RPM: ${GEMINI_RPM:-10}
+  GEMINI_TPM: ${GEMINI_TPM:-200000}
+  GEMINI_RPD: ${GEMINI_RPD:-500}
+  LLM_ALLOW_UNPAID_IN_PRODUCTION: ${LLM_ALLOW_UNPAID_IN_PRODUCTION:-false}
+
+services:
+  redis:
+    <<: *hardening
+    image: redis:7.4-alpine
+    user: redis
+    entrypoint: ["/bin/sh", "/opt/redis/entrypoint.sh"]
+    volumes:
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./infra/redis/entrypoint.sh:/opt/redis/entrypoint.sh:ro
+      - redis-data:/data
+    tmpfs: ["/tmp:size=1m,mode=1777"]
+    secrets: [redis_api_password, redis_worker_password]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "--user", "healthcheck", "--pass", "x", "--no-auth-warning", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  storage:
+    <<: *hardening
+    image: chrislusf/seaweedfs:4.52
+    entrypoint: ["/bin/sh", "/opt/storage/entrypoint.sh"]
+    environment:
+      S3_BUCKET: ${S3_BUCKET:-documents}
+    volumes:
+      - ./infra/storage/entrypoint.sh:/opt/storage/entrypoint.sh:ro
+      - storage-data:/data
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    secrets:
+      [s3_api_access_key, s3_api_secret_key, s3_worker_access_key, s3_worker_secret_key]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9333/cluster/status"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  storage-init:
+    image: chrislusf/seaweedfs:4.52
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/sh", "/opt/storage/init.sh"]
+    environment:
+      S3_BUCKET: ${S3_BUCKET:-documents}
+      UPLOAD_LIFECYCLE_BACKSTOP_DAYS: ${UPLOAD_LIFECYCLE_BACKSTOP_DAYS:-2}
+      SEAWEED_MASTER: storage:9333
+    volumes:
+      - ./infra/storage/init.sh:/opt/storage/init.sh:ro
+    tmpfs: ["/tmp:size=8m,mode=1777"]
+    networks: [data]
+    depends_on:
+      storage: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *hardening
+    build: { context: ./backend }
+    image: async-pdf-processor:${IMAGE_TAG:-dev}
+    command: ["api"]
+    environment:
+      <<: *app-env
+      API_WORKERS: ${API_WORKERS:-2}
+      REDIS_USERNAME: api
+      REDIS_PASSWORD_FILE: /run/secrets/redis_api_password
+      S3_ACCESS_KEY_FILE: /run/secrets/s3_api_access_key
+      S3_SECRET_KEY_FILE: /run/secrets/s3_api_secret_key
+      API_KEYS_FILE: /run/secrets/api_keys
+      AUTH_DISABLED: ${AUTH_DISABLED:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      MAX_REQUEST_MB: ${MAX_REQUEST_MB:-100}
+      FORWARDED_ALLOW_IPS: "*"
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    secrets:
+      [redis_api_password, s3_api_access_key, s3_api_secret_key, gemini_api_key, api_keys]
+    networks: [app, data]
+    depends_on:
+      redis: { condition: service_healthy }
+      storage: { condition: service_healthy }
+    stop_grace_period: 40s
+
+  worker:
+    <<: *hardening
+    image: async-pdf-processor:${IMAGE_TAG:-dev}
+    command: ["worker"]
+    environment:
+      <<: *app-env
+      WORKER_LANES: ${WORKER_LANES:-parse_pypdf,parse_gemini,summarize}
+      REDIS_USERNAME: worker
+      REDIS_PASSWORD_FILE: /run/secrets/redis_worker_password
+      S3_ACCESS_KEY_FILE: /run/secrets/s3_worker_access_key
+      S3_SECRET_KEY_FILE: /run/secrets/s3_worker_secret_key
+    tmpfs: ["/tmp:size=256m,mode=1777"]
+    secrets:
+      [redis_worker_password, s3_worker_access_key, s3_worker_secret_key, gemini_api_key]
+    networks: [data, egress]
+    depends_on:
+      redis: { condition: service_healthy }
+      storage: { condition: service_healthy }
+      api: { condition: service_started }  # shares the image built by `api`
+    healthcheck:
+      test: ["CMD", "python", "-m", "app", "healthcheck", "worker"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 40s
+
+  edge:
+    <<: *hardening
+    image: nginxinc/nginx-unprivileged:1.28-alpine
+    environment:
+      EDGE_SERVER_NAME: ${EDGE_SERVER_NAME:-localhost}
+      MAX_REQUEST_MB: ${MAX_REQUEST_MB:-100}
+    volumes:
+      - ./infra/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./infra/nginx/snippets:/etc/nginx/snippets:ro
+      - ./infra/nginx/html:/usr/share/nginx/html:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /etc/nginx/conf.d:size=1m,mode=1777
+    ports: ["${EDGE_PORT:-8080}:8080"]
+    networks: [public, app]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/edge-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  public: {}
+  app: { internal: true }
+  data: { internal: true }
+  egress: {}
+
+volumes:
+  redis-data: {}
+  storage-data: {}
+
+secrets:
+  redis_api_password: { file: ./secrets/redis_api_password }
+  redis_worker_password: { file: ./secrets/redis_worker_password }
+  s3_api_access_key: { file: ./secrets/s3_api_access_key }
+  s3_api_secret_key: { file: ./secrets/s3_api_secret_key }
+  s3_worker_access_key: { file: ./secrets/s3_worker_access_key }
+  s3_worker_secret_key: { file: ./secrets/s3_worker_secret_key }
+  gemini_api_key: { file: ./secrets/gemini_api_key }
+  api_keys: { file: ./secrets/api_keys.json }

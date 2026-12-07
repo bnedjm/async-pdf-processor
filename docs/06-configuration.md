@@ -9,7 +9,7 @@ In production the process won't start if any of these is true:
 
 - `AUTH_DISABLED=true`.
 - `STORAGE_BACKEND=local`.
-- Default MinIO or S3 credentials (`minioadmin`).
+- Placeholder S3 credentials (`change-me*` or empty).
 - Gemini is enabled but `GEMINI_BACKEND=ai_studio` and `GEMINI_BILLING` isn't `paid` ([ADR-0010](adr/0010-llm-data-handling-policy.md)). The operator can explicitly override this with `LLM_ALLOW_UNPAID_IN_PRODUCTION=true`, which logs a warning at startup.
 - `CORS_ORIGINS` contains `*`.
 - The `LEASE_TTL_MS` / `HEARTBEAT_INTERVAL_SECONDS` / `CLAIM_IDLE_MS` ordering is broken (also checked in every environment).
@@ -52,13 +52,13 @@ In production the process won't start if any of these is true:
 | Variable | Default | Notes |
 |---|---|---|
 | `STORAGE_BACKEND` | `s3` | `s3` \| `local` (local is development only) |
-| `S3_ENDPOINT_URL` | `http://minio:9000` | Empty → AWS |
+| `S3_ENDPOINT_URL` | `http://storage:8333` | Empty → AWS |
 | `S3_BUCKET` | `documents` | |
 | `S3_REGION` | `us-east-1` | |
-| `S3_ACCESS_KEY(_FILE)` / `S3_SECRET_KEY(_FILE)` | per service | `api-writer` / `worker-reader` |
-| `S3_SSE` | `AES256` | Server-side encryption header |
+| `S3_ACCESS_KEY(_FILE)` / `S3_SECRET_KEY(_FILE)` | per service | `api` / `worker` identities |
+| `S3_SSE` | *(empty)* | Server-side encryption header, e.g. `AES256` on managed S3. Empty for the bundled SeaweedFS |
 | `UPLOAD_RETENTION_SECONDS` | `86400` | 24 h. Enforced by the object sweeper |
-| `UPLOAD_LIFECYCLE_BACKSTOP_DAYS` | `2` | Bucket lifecycle backup, applied by `minio-init`. Must be longer than the retention |
+| `UPLOAD_LIFECYCLE_BACKSTOP_DAYS` | `2` | Bucket TTL backup, applied by `storage-init`. Must be longer than the retention |
 | `LOCAL_STORAGE_DIR` | `/data/uploads` | |
 
 ## Pipeline / worker

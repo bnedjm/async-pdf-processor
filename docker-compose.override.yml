@@ -1,0 +1,17 @@
+# Development overrides (auto-loaded by `docker compose up`).
+# Publishes internal ports on localhost for debugging. Never use in production.
+services:
+  api:
+    networks: [app, data, debug]
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+  redis:
+    networks: [data, debug]
+    ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+  storage:
+    networks: [data, debug]
+    ports: ["127.0.0.1:${S3_PORT:-8333}:8333"]
+
+networks:
+  # Internal networks have no host port publishing; this one exists only so the
+  # development port mappings above work.
+  debug: {}

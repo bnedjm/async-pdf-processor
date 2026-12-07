@@ -6,12 +6,12 @@
 |---|---|---|---|
 | **Unit** | pytest, hypothesis | Pure logic: validation, filename sanitising, chunk planning (property tests: every page covered exactly once, in order), problem mapping, state-machine guards, prompt rendering, config guards | Every push |
 | **Lua scripts** | pytest + **real Redis 7** | Every script's branches: fencing (a stale token can't write), the commit's atomic effects, renew vs lost lease, the `XCLAIM JUSTID` idle reset, token-bucket maths with Redis `TIME`, cancellation | Every push (Redis service container) |
-| **Integration** | pytest + real Redis + moto S3 (or MinIO in CI) + fake Gemini | Full API → lanes → results flows for each parser; idempotency; deletion while in flight; SSE resume | Every push |
+| **Integration** | pytest + real Redis + moto S3 (or SeaweedFS in CI) + fake Gemini | Full API → lanes → results flows for each parser; idempotency; deletion while in flight; SSE resume | Every push |
 | **Contract** | schemathesis against `/openapi.json` | Fuzzes the API: no 500s, responses match the schema, `problem+json` on errors | Every push |
-| **Chaos** | pytest orchestrating worker subprocesses | `kill -9` a worker mid-parse → reclaimed and completed **once**; pause (`SIGSTOP`) a worker past its lease → it can't overwrite (fencing); Redis restart; MinIO outage → readiness 503 and recovery; poison PDF → sandbox kill → dead-letter after N | Every push (short versions), nightly (full) |
+| **Chaos** | pytest orchestrating worker subprocesses | `kill -9` a worker mid-parse → reclaimed and completed **once**; pause (`SIGSTOP`) a worker past its lease → it can't overwrite (fencing); Redis restart; object-storage outage → readiness 503 and recovery; poison PDF → sandbox kill → dead-letter after N | Every push (short versions), nightly (full) |
 | **Malicious corpus** | Bundled fixtures: deeply nested objects, a huge xref, decompression bomb, malformed and truncated files, encrypted, 0-byte, PDF-polyglot | Sandbox containment, error codes | Every push |
 | **Load** | k6 (or locust) | Upload and poll profile at the NFR-1 targets; check SLOs (p95/p99) and that no errors occur; soak test 1 h | Before release, nightly |
-| **End to end** | `docker compose up` in CI + `scripts/demo.sh` | The real images, MinIO, edge, healthy services, PyPDF flow completes; frontend smoke test with Playwright | Every PR |
+| **End to end** | `docker compose up` in CI + `scripts/demo.sh` | The real images, SeaweedFS, edge, healthy services, PyPDF flow completes; frontend smoke test with Playwright | Every PR |
 | **Live LLM smoke** | Real Gemini key from a CI secret | One small PDF through each Gemini lane; asserts structure, not wording | Nightly / manual; skipped if the secret is missing |
 | **Frontend** | vitest + Testing Library, Playwright | Components, the API client, the SSE reconnect logic, safe Markdown rendering (XSS fixtures) | Every push |
 
@@ -33,10 +33,10 @@
 **`ci.yml`** runs on push and PR:
 
 1. `lint-type`: Python and TypeScript.
-2. `test-backend`: services `redis:7` and MinIO, then `uv run pytest` (unit, lua, integration, contract, short chaos) with coverage.
+2. `test-backend`: services `redis:7` and SeaweedFS, then `uv run pytest` (unit, lua, integration, contract, short chaos) with coverage.
 3. `test-frontend`.
 4. `build-images`: buildx with cache, then trivy and an SBOM.
-5. `e2e`: `docker compose -f docker-compose.yml -f compose.ci.yml up -d --wait`, run `scripts/demo.sh`, run the Playwright smoke test, collect logs as artefacts.
+5. `e2e`: `docker compose up -d --build --wait` (base + development override; the production profile is checked with `docker compose config`), run `scripts/demo.sh`, run the Playwright smoke test, collect logs as artefacts.
 
 **`nightly.yml`:** full chaos, load test, live Gemini smoke test (if the secret exists).
 
