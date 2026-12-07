@@ -1,9 +1,4 @@
-"""Worker process entrypoint.
-
-M1 provides the process skeleton: settings, logging, Redis connectivity, liveness
-heartbeat, metrics endpoint and graceful shutdown. Lane runners arrive in M3
-(docs/05-processing-pipeline.md §1).
-"""
+"""Worker process (docs/05 §1): lane runners + heartbeat + graceful shutdown."""
 
 from __future__ import annotations
 
@@ -19,13 +14,25 @@ from prometheus_client import start_http_server
 
 from app import __version__
 from app.config import Settings, get_settings
+from app.domain.enums import Lane
 from app.infra.redis.client import create_redis, key
+from app.infra.redis.scripts import ScriptRegistry
+from app.infra.redis.streams import ensure_groups
+from app.infra.storage.factory import create_storage
 from app.observability.logging import configure_logging
 from app.observability.metrics import WORKER_UP
+from app.parsers.pypdf_parser import PyPdfParser
+from app.parsers.sandbox import Sandbox
+from app.pipeline.store import PipelineStore
+from app.repository import Repository
 from app.worker import liveness
+from app.worker.handlers import LaneHandler, ParseHandler, UnavailableSummarizer
 from app.worker.liveness import LIVENESS_TTL_SECONDS
+from app.worker.runner import LaneRunner
 
 logger = logging.getLogger(__name__)
+
+STARTUP_RETRY_SECONDS = 2.0
 
 
 def consumer_name() -> str:
@@ -36,13 +43,93 @@ class Worker:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.consumer = consumer_name()
-        self.redis = create_redis(settings, name=f"worker:{self.consumer}")
+        lanes = settings.worker_lanes
+        concurrency = sum(self._concurrency(lane) for lane in lanes)
+        # One blocking reader connection per lane + one per in-flight job + heartbeat.
+        self.redis = create_redis(
+            settings, name=f"worker:{self.consumer}", pool_size=len(lanes) + concurrency + 8
+        )
+        self.scripts = ScriptRegistry(self.redis)
+        self.store = PipelineStore(self.redis, self.scripts, settings)
+        self.repo = Repository(self.redis, self.scripts, settings)
+        self.storage = create_storage(settings)
+        self.sandbox: Sandbox | None = None
+        self.runners: list[LaneRunner] = []
         self._stop = asyncio.Event()
+
+    def _concurrency(self, lane: Lane) -> int:
+        return {
+            Lane.PARSE_PYPDF: self.settings.lane_concurrency_parse_pypdf,
+            Lane.PARSE_GEMINI: self.settings.lane_concurrency_parse_gemini,
+            Lane.SUMMARIZE: self.settings.lane_concurrency_summarize,
+        }[lane]
+
+    def _deadline(self, lane: Lane) -> int:
+        return {
+            Lane.PARSE_PYPDF: self.settings.lane_deadline_parse_pypdf,
+            Lane.PARSE_GEMINI: self.settings.lane_deadline_parse_gemini,
+            Lane.SUMMARIZE: self.settings.lane_deadline_summarize,
+        }[lane]
+
+    def _handler(self, lane: Lane) -> LaneHandler | None:
+        s = self.settings
+        if lane is Lane.PARSE_PYPDF:
+            if self.sandbox is None:
+                self.sandbox = Sandbox(
+                    workers=s.sandbox_workers,
+                    max_tasks=s.sandbox_max_tasks,
+                    timeout_seconds=s.sandbox_timeout_seconds,
+                    memory_mb=s.sandbox_memory_mb,
+                )
+            return ParseHandler(
+                lane,
+                PyPdfParser(self.sandbox, s.max_pages),
+                self.store,
+                self.storage,
+                s.max_result_bytes,
+            )
+        if lane is Lane.SUMMARIZE:
+            return UnavailableSummarizer(self.store)
+        return None  # parse_gemini arrives in M6: its jobs wait in the stream until then
+
+    def build_runners(self) -> None:
+        for lane in self.settings.worker_lanes:
+            handler = self._handler(lane)
+            if handler is None:
+                logger.warning("lane not implemented yet; not consuming", extra={"lane": lane})
+                continue
+            self.runners.append(
+                LaneRunner(
+                    lane=lane,
+                    handler=handler,
+                    store=self.store,
+                    repo=self.repo,
+                    redis=self.redis,
+                    consumer=self.consumer,
+                    concurrency=self._concurrency(lane),
+                    deadline_seconds=self._deadline(lane),
+                    sandbox_kills_before_fail=self.settings.sandbox_kills_before_fail,
+                )
+            )
 
     def request_stop(self) -> None:
         if not self._stop.is_set():
             logger.info("shutdown requested")
             self._stop.set()
+
+    async def _prepare_redis(self) -> bool:
+        """Retry until Redis is usable (or shutdown was requested)."""
+        while not self._stop.is_set():
+            try:
+                await self.scripts.load_all()
+                await ensure_groups(self.redis, self.store.keys)
+            except Exception:
+                logger.warning("redis not ready; retrying", exc_info=True)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._stop.wait(), STARTUP_RETRY_SECONDS)
+            else:
+                return True
+        return False
 
     async def heartbeat_once(self) -> None:
         await self.redis.set(
@@ -52,32 +139,58 @@ class Worker:
         )
         await asyncio.to_thread(liveness.HEARTBEAT_FILE.touch)
 
+    async def _heartbeat_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                await self.heartbeat_once()
+                for runner in self.runners:
+                    await runner.renew_all()
+            except Exception:
+                logger.exception("heartbeat failed")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    self._stop.wait(), timeout=self.settings.heartbeat_interval_seconds
+                )
+
     async def run(self) -> None:
         WORKER_UP.set(1)
+        self.build_runners()
         logger.info(
             "worker started",
             extra={
                 "consumer": self.consumer,
-                "lanes": [lane.value for lane in self.settings.worker_lanes],
+                "lanes": [r.lane.value for r in self.runners],
                 "version": __version__,
             },
         )
+        heartbeat = asyncio.create_task(self._heartbeat_loop(), name="heartbeat")
+        readers: list[asyncio.Task[None]] = []
         try:
-            while not self._stop.is_set():
-                try:
-                    await self.heartbeat_once()
-                except Exception:
-                    logger.exception("heartbeat failed")
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        self._stop.wait(), timeout=self.settings.heartbeat_interval_seconds
-                    )
+            if await self._prepare_redis():
+                readers = [
+                    asyncio.create_task(r.run(self._stop), name=f"reader:{r.lane}")
+                    for r in self.runners
+                ]
+            await self._stop.wait()
         finally:
-            WORKER_UP.set(0)
-            with contextlib.suppress(Exception):
-                await self.redis.delete(key(self.settings, "worker", self.consumer, "alive"))
-            await self.redis.aclose()
-            logger.info("worker stopped", extra={"consumer": self.consumer})
+            for task in readers:
+                task.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+            grace = self.settings.shutdown_grace_seconds
+            await asyncio.gather(*(r.drain(grace) for r in self.runners), return_exceptions=True)
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+            await self._close()
+
+    async def _close(self) -> None:
+        WORKER_UP.set(0)
+        with contextlib.suppress(Exception):
+            await self.redis.delete(key(self.settings, "worker", self.consumer, "alive"))
+        if self.sandbox is not None:
+            await asyncio.to_thread(self.sandbox.close)
+        await self.storage.close()
+        await self.redis.aclose()
+        logger.info("worker stopped", extra={"consumer": self.consumer})
 
 
 async def _main() -> None:

@@ -75,7 +75,7 @@ Each lane has its own stream, all read by one consumer group called `workers`.
 
 ### `stream:dead` entry
 
-The original fields, plus:
+For documents failed by `fail_document`: `doc_id`, `batch_id`, `lane`, plus the fields below. For messages that can't even be parsed (unknown `schema_version`), the original fields are copied with an `orig_` prefix, plus:
 
 - `error_code`, `error_message`
 - `deliveries`
@@ -125,7 +125,7 @@ The scripts live in `app/infra/redis/lua/*.lua` and are loaded at startup with `
 
 | Script | Atomic effect |
 |---|---|
-| `lease_acquire` | Unless a lease exists: `fence = HINCRBY doc fence 1`, `SET lease "{consumer}|{fence}" PX ttl`, check the stage guard, set the start status, refresh `idx:inflight`. Returns `fence`, or `ALREADY_LEASED` / `GUARD_REJECTED` / `MISSING`. |
+| `lease_acquire` | Unless a lease exists: checks the stage guard, `fence = HINCRBY doc fence 1`, `SET lease "{consumer}|{fence}" PX ttl`, refreshes `idx:inflight`, records `deliveries`. Parse lanes: status → `parsing` + `parse_started_at`, and a `parsing` event only on the `queued → parsing` transition (no duplicate on redelivery). Summarize lane: `summary_started_at`. Returns `{OK, fence}`, `{MISSING}`, `{ALREADY_LEASED}` or `{GUARD_REJECTED, status}`. |
 | `lease_renew` | If the lease equals the caller's token: `PEXPIRE lease ttl` **and** `XCLAIM stream workers consumer 0 id JUSTID` (resets the job's idle time without raising its delivery count). Otherwise returns `LOST`. |
 | `commit_parse` | Checks the token, deletes and rewrites `doc:{id}:pages`, sets `page_count`, `result_bytes`, `warnings`, `parser_version`, status → `summarizing`. `XADD stream:summarize`, `XADD events:batch`, `XACK` the source, `DEL lease`, refresh TTLs and the in-flight index. |
 | `commit_summary` | Checks the token, sets `summary` or `summary_error`, status → `completed`, `finished_at`. `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`, refresh TTLs. |

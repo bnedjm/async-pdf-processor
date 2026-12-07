@@ -13,6 +13,8 @@ dependencies = [
     "boto3>=1.35",
     "prometheus-client>=0.21",
     "python-multipart>=0.0.18",
+    "pypdf[crypto]>=6",
+    "pebble>=5",
 ]
 
 [dependency-groups]
@@ -49,7 +51,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "app/domain/errors.py" = ["N818"]  # names mirror public problem codes
-"tests/**" = ["S101", "S105", "S106", "S108", "PT011", "BLE001"]
+"tests/**" = ["S101", "S105", "S106", "S108", "PT011", "BLE001", "ASYNC109", "ASYNC110"]
 
 [tool.mypy]
 python_version = "3.12"
