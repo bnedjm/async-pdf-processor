@@ -28,7 +28,9 @@
 - **Deliverables:** `docs/` v2, ADR-0001…0010, the design review.
 - **Exit:** the product owner approves (including the open questions in the review).
 
-## M1 — Foundations & delivery pipeline
+## M1 — Foundations & delivery pipeline ✅ (PR #1)
+
+> **Delivered 2026-12-07.** CI is fully green, including the Compose stack end to end. Fixed while getting there: SeaweedFS replaced MinIO (ADR-0011); the storage readiness probe now works with List-only identities; `scripts/compose_wait.py` handles one-shot init jobs; trivy and Compose failures are reported as check annotations.
 
 **Deliverables:**
 
