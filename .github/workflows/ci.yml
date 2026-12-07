@@ -124,7 +124,8 @@ jobs:
       - name: up
         run: |
           trap 'echo "::error title=compose up failed::docker compose up did not become healthy"' ERR
-          docker compose up -d --build --wait --wait-timeout 180
+          docker compose up -d --build
+          python3 scripts/compose_wait.py --timeout 180
       - name: smoke
         run: |
           set -euxo pipefail
@@ -141,8 +142,6 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health/ready)" != "200"
           # Worker is healthy and the bucket TTL init finished
           docker compose ps --format json worker | grep -q '"Health":"healthy"'
-          for _ in $(seq 1 30); do docker compose ps -a --format json storage-init | grep -q '"State":"exited"' && break; sleep 2; done
-          docker compose ps -a --format json storage-init | grep -q '"ExitCode":0'
           # Body-size limit at the edge (layer 1)
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)

@@ -118,6 +118,7 @@ services:
     depends_on:
       redis: { condition: service_healthy }
       storage: { condition: service_healthy }
+      storage-init: { condition: service_completed_successfully }
     stop_grace_period: 40s
 
   worker:

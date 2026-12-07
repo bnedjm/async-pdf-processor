@@ -12,7 +12,8 @@ An asynchronous PDF processing service. Users upload PDFs, choose a parser (**Py
 cp .env.example .env                 # non-secret settings
 python3 scripts/init_secrets.py      # random secrets in ./secrets, prints 2 API keys ONCE
 # optional: put your Gemini key in secrets/gemini_api_key (needed from M5)
-docker compose up -d --build --wait
+docker compose up -d --build
+python3 scripts/compose_wait.py     # waits for healthy services + one-shot init jobs
 ```
 
 | What | Where |
