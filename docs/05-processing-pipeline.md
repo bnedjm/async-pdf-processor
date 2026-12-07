@@ -78,6 +78,7 @@ Exhausted transient failures and missed deadlines therefore come back as delayed
 - The reclaimer runs in the heartbeat loop every `RECLAIM_INTERVAL_SECONDS`, on every worker (not only the leader): `XCLAIM`'s min-idle check is what makes it safe to run everywhere.
 - It only claims as many jobs as the lane has free slots, so a reclaim never overloads a worker.
 - If the message was trimmed from the stream (`XRANGE` finds nothing), the pending entry is simply acked.
+- A worker that loses its lease checks the document: if it was deleted or cancelled, nobody will process the job, so it acks it at once instead of leaving it pending for the reclaimer. Otherwise the new owner keeps it. (Found by the CI e2e run, which deletes a batch mid-processing.)
 - Verified with real processes (`tests/integration/test_chaos.py`): `kill -9` mid-parse → another worker reclaims and completes the document with exactly one `summarizing` event; `SIGSTOP` past the lease → the resumed worker's commit is rejected (`lease lost`) and nothing is overwritten; `DELETE` mid-parse → the commit is refused and nothing is resurrected.
 
 ## 5. Sandbox (untrusted PDF processing)

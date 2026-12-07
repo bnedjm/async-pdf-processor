@@ -20,6 +20,7 @@ from app.infra.redis.keys import CONSUMER_GROUP
 from app.infra.redis.scripts import ScriptRegistry
 from app.infra.redis.streams import ensure_groups
 from app.infra.storage.local import LocalStorage
+from app.pipeline.errors import LeaseLostError
 from app.pipeline.jobs import JobMessage
 from app.pipeline.store import LeaseToken, PipelineStore
 from app.repository import Repository
@@ -268,3 +269,35 @@ async def test_idle_consumers_are_removed(store: PipelineStore, tmp_path: Path) 
     assert await maintenance.cleanup_consumers() == 1
     names = {c["name"] for c in await store.redis.xinfo_consumers(stream, CONSUMER_GROUP)}
     assert names == {"c1", "dead-1"}
+
+
+class DeletedMidParse:
+    """Handler during which the document is deleted (cancel_document drops the lease)."""
+
+    lane = Lane.PARSE_PYPDF
+
+    def __init__(self, store: PipelineStore) -> None:
+        self.store = store
+
+    async def handle(self, job: JobMessage, doc: DocumentRecord, token: LeaseToken) -> None:
+        await self.store.redis.delete(
+            self.store.keys.lease(job.doc_id), self.store.keys.doc(job.doc_id)
+        )
+        if not await self.store.commit_parse(
+            job, token, pages=["p"], warnings=[], parser_version="t", result_bytes=1
+        ):
+            raise LeaseLostError(job.doc_id)
+
+
+async def test_job_of_deleted_document_is_acked_immediately(store: PipelineStore) -> None:
+    await _doc(store)
+    stream = store.keys.stream(Lane.PARSE_PYPDF)
+    message_id = str(
+        await store.redis.xadd(stream, {"schema_version": "1", "doc_id": "d1", "batch_id": "b1"})
+    )
+    await store.redis.xreadgroup(CONSUMER_GROUP, "c2", {stream: ">"}, count=1)
+    runner = _runner(store, Lane.PARSE_PYPDF, DeletedMidParse(store))
+    runner._spawn(message_id, await store.message(Lane.PARSE_PYPDF, message_id) or {})
+    await _settle(runner)
+    assert await _pending(store, Lane.PARSE_PYPDF) == []
+    assert await store.redis.xlen(store.keys.stream(Lane.SUMMARIZE)) == 0

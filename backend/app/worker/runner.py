@@ -19,7 +19,7 @@ from typing import Any, cast
 from redis.asyncio import Redis
 
 from app.domain.clock import parse_iso, utcnow
-from app.domain.enums import Lane
+from app.domain.enums import DocumentStatus, Lane
 from app.infra.redis.keys import CONSUMER_GROUP, Keys
 from app.observability.context import scoped
 from app.observability.metrics import (
@@ -168,6 +168,7 @@ class LaneRunner:
                     LEASE_LOST.labels(lane=lane).inc()
                     logger.warning("lease lost; job abandoned")
                     # Swallow: the new owner (or a cancellation) is responsible now.
+                    await self._ack_if_abandoned(job)
                 else:
                     outcome = "released"
                     await self._release(job, token)
@@ -176,6 +177,17 @@ class LaneRunner:
                 self.inflight.pop(message_id, None)
                 LANE_JOBS.labels(lane=lane, outcome=outcome).inc()
                 LANE_JOB_DURATION.labels(lane=lane).observe(time.monotonic() - entry.started)
+
+    async def _ack_if_abandoned(self, job: JobMessage) -> None:
+        """After losing the lease: if the document was deleted or cancelled, nobody will
+        process this job, so ack it now instead of leaving it for the reclaimer. If the
+        document still exists, the new owner holds the job: leave it alone."""
+        try:
+            doc = await self.repo.get_document(job.doc_id)
+            if doc is None or doc.status is DocumentStatus.CANCELLED:
+                await self.store.ack(self.lane, job.message_id)
+        except Exception:
+            logger.warning("could not check an abandoned job; the reclaimer will", exc_info=True)
 
     async def _run_handler(self, job: JobMessage, token: LeaseToken, deliveries: int) -> str:
         doc = await self.repo.get_document(job.doc_id)
@@ -199,6 +211,7 @@ class LaneRunner:
         except LeaseLostError:
             LEASE_LOST.labels(lane=self.lane.value).inc()
             logger.warning("commit rejected: lease lost")
+            await self._ack_if_abandoned(job)
             return "lease_lost"
         except (TransientError, TimeoutError) as exc:
             logger.warning(
