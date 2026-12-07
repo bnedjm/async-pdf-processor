@@ -88,9 +88,9 @@ The original fields, plus:
 | Bucket | `S3_BUCKET` (default `documents`) |
 | Object key | `uploads/{principal}/{yyyy}/{mm}/{dd}/{doc_id}.pdf`. Never contains user input. The principal prefix makes per-tenant deletion and policies possible. |
 | Metadata | `Content-Type: application/pdf`, `x-amz-meta-sha256`, `x-amz-meta-doc-id`, `x-amz-meta-batch-id` |
-| Encryption | Server-side, SSE-S3 (MinIO KMS auto-encryption; `AES256` on AWS) |
+| Encryption | `S3_SSE` (e.g. `AES256`) on managed S3. Bundled SeaweedFS: host-volume encryption (documented in [08](08-security-and-privacy.md)) |
 | Retention | **24 h** (`UPLOAD_RETENTION_SECONDS`), enforced by the object sweeper through `idx:objects`. A bucket lifecycle rule (`UPLOAD_LIFECYCLE_BACKSTOP_DAYS`, 2) is a backup in case the sweeper isn't running; S3 lifecycle rules only work in whole days and run on a schedule, so they can't enforce 24 h precisely. `DELETE` removes objects right away. |
-| Access | `api-writer` user: `PutObject`, `DeleteObject` on `uploads/*`. `worker-reader` user: `GetObject` on `uploads/*`. Root credentials are only used by `minio-init`. |
+| Access | Separate S3 identities scoped to the bucket. `api`: `Write` (put/delete) + `List` (health check). `worker`: `Read` + `Write` (the object sweeper deletes). No admin identity is used at runtime. |
 
 ## 5. Status machine
 

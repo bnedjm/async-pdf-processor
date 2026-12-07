@@ -1,7 +1,7 @@
 # 03 — API specification
 
 - **Base path:** `/api/v1`. JSON (UTF-8) everywhere, except the multipart upload, the SSE stream and the Markdown download.
-- **Generated schema:** `/openapi.json`, with Swagger UI at `/docs` (Swagger UI is disabled in production). The generated schema must match this document; contract tests enforce it ([10](10-testing-and-delivery.md)).
+- **Generated schema:** `/openapi.json`, with Swagger UI at `/docs` (Swagger UI is disabled in production). Both are served by the API container only: the edge returns 404 for `/health/*`, `/metrics`, `/docs` and `/openapi.json`. In development, use `http://127.0.0.1:8000/docs`. The generated schema must match this document; contract tests enforce it ([10](10-testing-and-delivery.md)).
 - **Versioning:** URI major version. Within `v1`, changes are additive only.
 
 ## Conventions
@@ -37,7 +37,7 @@
 | `POST` | `/api/v1/admin/dead-letters/{entry_id}/replay` | admin | Re-enqueue a dead-lettered job |
 | `GET` | `/health/live` | none | Liveness |
 | `GET` | `/health/ready` | none | Readiness (Redis, storage, scripts loaded) |
-| `GET` | `/metrics` | none (internal port) | Prometheus metrics |
+| `GET` | `/metrics` | none (internal only) | Prometheus metrics. Served on the API port; the worker uses `METRICS_PORT`. |
 
 ---
 
@@ -288,7 +288,7 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, cre
 | Endpoint | Behaviour |
 |---|---|
 | `GET /health/live` | `200 {"status":"ok"}` whenever the event loop is responsive |
-| `GET /health/ready` | Checks Redis `PING`, Lua scripts loaded, storage `HeadBucket`; each with a 1 s timeout. Returns `200` with per-check results, or `503` naming the check that failed. |
+| `GET /health/ready` | Checks Redis `PING`, Lua scripts loaded, storage `ListObjectsV2` (1 key; works with List-only identities); each with a 1 s timeout. Returns `200` with per-check results, or `503` naming the check that failed. |
 
 ---
 

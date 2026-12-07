@@ -13,7 +13,7 @@ v1 had no authentication, so any client could read any result whose id it knew. 
   - Callers send `Authorization: Bearer <key>`.
   - Keys are 32 random bytes, base62-encoded, with a `app_` prefix so secret scanners can recognise them.
   - The server stores only `{id, sha256(key), scopes, created_at}` in `API_KEYS_FILE` (a secret) and compares hashes in constant time.
-  - The key file is reloaded on `SIGHUP` and checked every 30 s.
+  - The key file is reloaded when its modification time changes, checked at most every `API_KEYS_RELOAD_SECONDS` (30 s). A broken file keeps the previous keys and logs an error. No signals are needed, which also works with several uvicorn worker processes.
 - **Principal = the key's `id`.**
   - Every batch and document records its `owner`.
   - Every read and delete checks the owner, and resources belonging to someone else return **404**.

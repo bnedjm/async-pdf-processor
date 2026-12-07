@@ -1,0 +1,182 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend · lint, types, tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --frozen
+      - name: ruff
+        run: |
+          uv run ruff check . --output-format github
+          uv run ruff format --check .
+      - name: mypy (strict)
+        run: uv run mypy
+      - name: pytest
+        run: uv run pytest --cov --cov-report=term --cov-report=xml --cov-fail-under=85 -q
+      - name: pip-audit (runtime dependencies)
+        run: |
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt > /tmp/requirements.txt
+          uvx pip-audit --strict --disable-pip --require-hashes -r /tmp/requirements.txt
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: backend/coverage.xml
+          if-no-files-found: ignore
+
+  scripts:
+    name: scripts · stdlib tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with: { python-version: "3.12" }
+      - name: init_secrets is idempotent and never prints existing secrets
+        run: |
+          python3 scripts/init_secrets.py | tee /tmp/first.txt
+          grep -q "demo-admin" /tmp/first.txt
+          python3 scripts/init_secrets.py | tee /tmp/second.txt
+          grep -q "nothing (all secrets exist)" /tmp/second.txt
+          test "$(stat -c %a secrets)" = "700"
+      - name: create/revoke api key
+        run: |
+          KEY=$(python3 scripts/create_api_key.py --id ci-user --file /tmp/keys.json)
+          [[ "$KEY" == app_* ]]
+          python3 scripts/create_api_key.py --revoke ci-user --file /tmp/keys.json
+
+  image:
+    name: image · hadolint, build, trivy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: backend/Dockerfile
+          failure-threshold: warning
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: backend
+          load: true
+          tags: async-pdf-processor:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: trivy scan (HIGH/CRITICAL, fixed only)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: trivy.json
+      - name: trivy gate (findings become annotations)
+        run: |
+          count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy.json)
+          jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? |
+            "::error title=\(.VulnerabilityID) \(.Severity)::\($t) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' trivy.json | head -40
+          echo "fixable HIGH/CRITICAL vulnerabilities: $count"
+          test "$count" -eq 0
+
+  e2e:
+    name: e2e · docker compose stack
+    runs-on: ubuntu-24.04
+    needs: [backend, image]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: secrets
+        run: python3 scripts/init_secrets.py > /dev/null
+      - name: validate compose (dev and prod)
+        run: |
+          docker compose config --quiet
+          touch secrets/tls_cert.pem secrets/tls_key.pem
+          docker compose -f docker-compose.yml -f compose.prod.yml config --quiet
+      - name: up
+        run: |
+          trap 'echo "::error title=compose up failed::docker compose up did not become healthy"' ERR
+          docker compose up -d --build
+          python3 scripts/compose_wait.py --timeout 180
+      - name: smoke
+        run: |
+          set -euxo pipefail
+          trap 'echo "::error title=smoke check failed::line $LINENO: $BASH_COMMAND"' ERR
+          curl -fsS http://localhost:8080/edge-health
+          curl -fsS http://127.0.0.1:8000/health/ready | tee /tmp/ready.json
+          grep -q '"status":"ok"' /tmp/ready.json
+          # Unauthenticated /api call through the edge -> problem+json with a request id
+          code=$(curl -s -o /tmp/p.json -w '%{http_code}' -D /tmp/h.txt http://localhost:8080/api/v1/does-not-exist)
+          test "$code" = "404"
+          grep -qi '^content-type: application/problem+json' /tmp/h.txt
+          grep -qi '^x-request-id:' /tmp/h.txt
+          # Internal endpoints are not exposed by the edge
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health/ready)" != "200"
+          # Worker is healthy and the bucket TTL init finished
+          docker compose ps --format json worker | grep -q '"Health":"healthy"'
+          # Body-size limit at the edge (layer 1)
+          head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
+          code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
+          test "$code" = "413"
+      - name: diagnostics as annotations (readable via the checks API)
+        if: failure()
+        run: |
+          enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
+          echo "::error title=compose ps::$(docker compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}' | enc)"
+          for svc in redis storage storage-init api worker edge; do
+            echo "::error title=logs ${svc}::$(docker compose logs --no-color --tail 25 "$svc" 2>&1 | cut -c1-600 | enc)"
+          done
+      - name: logs
+        if: always()
+        run: docker compose logs --no-color > compose-logs.txt || true
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: compose-logs
+          path: compose-logs.txt
+      - name: down
+        if: always()
+        run: docker compose down -v
+
+  secrets-scan:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: { fetch-depth: 0 }
+      - name: gitleaks (pinned binary; full history)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          curl -sSfL -o /tmp/gl.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf /tmp/gl.tgz -C /tmp gitleaks
+          /tmp/gitleaks git --redact --verbose --exit-code 1 .

@@ -15,12 +15,14 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | 09 | [Operations](09-operations.md) | Telemetry, SLO alerts, capacity, Redis settings, DR, deployments, runbooks |
 | 10 | [Testing & delivery](10-testing-and-delivery.md) | Test strategy, quality gates, CI/CD |
 | — | [Design review 2026-12-07](reviews/2026-12-07-principal-design-review.md) | Principal review of v1 and how each finding was resolved |
+| — | [M1 retrospective](reviews/2026-12-07-m1-retrospective.md) | What shipped, issues found, lessons and process changes, carried-forward items |
+| — | [Runbooks](runbooks/) | [Local development stack](runbooks/local-development.md); operational runbooks follow in M7 |
 
 ## Architecture decision records
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [0001](adr/0001-object-storage-claim-check.md) | Store uploads in object storage (claim-check pattern) | Accepted |
+| [0001](adr/0001-object-storage-claim-check.md) | Store uploads in object storage (claim-check pattern) | Accepted (amended by 0011) |
 | [0002](adr/0002-redis-streams-consumer-groups.md) | Redis Streams with consumer groups as the job queue | Accepted (amended by 0005, 0006) |
 | [0003](adr/0003-gemini-chunked-structured-parsing.md) | Chunked, structured-output parsing with Gemini | Accepted (amended) |
 | [0004](adr/0004-drop-gpt5-mini.md) | Leave the GPT-5 Mini parser out of scope | Accepted |
@@ -30,3 +32,4 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | [0008](adr/0008-event-streams-for-sse.md) | Per-batch Redis Streams for live updates (SSE) | Accepted |
 | [0009](adr/0009-api-key-auth-and-ownership.md) | API-key authentication and resource ownership | Accepted |
 | [0010](adr/0010-llm-data-handling-policy.md) | LLM data-handling policy | Accepted (free tier for now) |
+| [0011](adr/0011-seaweedfs-replaces-minio.md) | SeaweedFS replaces MinIO as the bundled S3 store | Accepted |

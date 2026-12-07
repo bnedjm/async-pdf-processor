@@ -3,7 +3,7 @@
 - **Reviewer stance:** principal engineer, production readiness review
 - **Date:** 2026-12-07
 - **Scope:** `docs/` v1 (requirements, architecture, API, data model, pipeline, configuration, plan, ADR-0001…0004)
-- **Outcome:** **Changes required.** All findings below were addressed in specs v2. Each row names the document or ADR that now covers it.
+- **Outcome:** **Changes required.** (R31 was added on 2026-12-07 at the start of M1.) All findings below were addressed in specs v2. Each row names the document or ADR that now covers it.
 
 ## What v1 got right (keep)
 
@@ -33,6 +33,7 @@
 | R3 | Security | **No authentication or authorisation.** Anyone who can reach the API can upload, read any result by id and see internal queue statistics. A random id isn't access control, and ids leak through logs, browser history and referrer headers. | **API-key authentication.** Keys are stored hashed and map to a principal. Every batch and document records its owner, and reading someone else's returns 404. Admin endpoints need an admin scope. Disabling auth is only allowed when `APP_ENV=development`; startup refuses it otherwise. → [ADR-0009](../adr/0009-api-key-auth-and-ownership.md), [08](../08-security-and-privacy.md) |
 | R4 | Compliance / privacy | **The LLM data policy was ignored.** Under the Gemini API terms, content sent to **unpaid** quota is used to improve Google products and may be read by human reviewers, and Google says not to submit sensitive, confidential or personal information to it. The terms also restrict apps offered to users in the EEA, Switzerland and the UK to **Paid Services**. The product owner is in the EEA (Poland). | Data-handling policy: unpaid quota only for `development` with non-sensitive samples. `production` refuses Gemini features unless the operator declares paid billing (`GEMINI_BILLING=paid`) or uses the Vertex AI backend. The UI and API show a notice about where data goes. → [ADR-0010](../adr/0010-llm-data-handling-policy.md) |
 | R5 | Availability | **Upload size limits came too late.** Starlette/FastAPI parse and spool the *whole* multipart body before the handler runs, so v1's per-file check happened after the bytes were already on disk. An unauthenticated client could fill the disk or tie up workers. The doc also called the upload "streamed", which wasn't accurate. | **Layered limits:** the edge proxy's `client_max_body_size`; an ASGI middleware that checks `Content-Length` and counts bytes as they arrive (413 as soon as the limit is crossed); a multipart parser with file and field limits; and per-file checks. → [03](../03-api-spec.md#upload-limits), [08](../08-security-and-privacy.md) |
+| R31 | Supply chain | **The bundled object store was end-of-life** (found at the start of M1). MinIO stopped publishing community images in Oct 2025, entered maintenance mode in Dec 2025 and was archived in Feb 2026, with unpatched CVEs. | Replaced by **SeaweedFS** (Apache-2.0, maintained) → [ADR-0011](../adr/0011-seaweedfs-replaces-minio.md). Process fix: check maintenance status before adopting any infrastructure dependency; Dependabot watches pinned images. |
 
 ## High
 

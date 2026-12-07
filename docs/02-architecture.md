@@ -13,7 +13,7 @@
                  │ api × R  (FastAPI / uvicorn)               │ ─────────────────────────────┐
                  │  auth · limits · idempotency · backpressure│                              ▼
                  │  ② MULTI{records + XADD job + event} EXEC  │                  ┌──────────────────────┐
-                 │  reads · SSE (XREAD events) · admin        │                  │ minio (S3 API)       │
+                 │  reads · SSE (XREAD events) · admin        │                  │ storage (SeaweedFS)  │
                  └───────────────────┬────────────────────────┘                  │ bucket: documents    │
                                      │                                           │ retention: 24 h      │
                                      ▼                                           └──────────▲───────────┘
@@ -39,8 +39,8 @@
 | `api` | `backend/` image, `api` command | Stateless HTTP service. Scales to R replicas. |
 | `worker` | `backend/` image, `worker` command | Runs one or more **lanes** (`WORKER_LANES`). By default one service runs all lanes; production can split them into `worker-pypdf`, `worker-gemini` and `worker-summarize`. |
 | `redis` | `redis:7-alpine` (pinned) | Queue, state, leases, rate limits, events. Mounted `redis.conf` with production settings ([09 §5](09-operations.md#5-redis-production-settings)). |
-| `minio` | `minio/minio` (pinned) | S3-compatible object storage. |
-| `minio-init` | `minio/mc` (pinned) | One-shot setup: bucket, encryption, lifecycle rule, and separate least-privilege users for the API and the worker. |
+| `storage` | `chrislusf/seaweedfs` (pinned), single-container `mini` mode | S3-compatible object storage ([ADR-0011](adr/0011-seaweedfs-replaces-minio.md)). The bucket is created at startup, and per-service S3 identities come from a config file built from secrets. |
+| `storage-init` | same image, one-shot | Sets the bucket's 2-day TTL as a retention backup (`weed shell fs.configure`). |
 | `prometheus`, `grafana` | optional `observability` profile | Metrics scraping, the bundled dashboard, alert rules. |
 
 ## 2. Pipeline: three lanes ([ADR-0005](adr/0005-staged-pipeline-lanes.md))
@@ -89,18 +89,19 @@
 ```
 async-pdf-processor/
 ├── docker-compose.yml              # base: all services, internal networks, hardening
-├── docker-compose.override.yml     # dev: published ports, MinIO console, auth may be off
+├── docker-compose.override.yml     # dev: published ports, auth may be off
 ├── compose.prod.yml                # prod: TLS edge, secrets, resource limits, no debug ports
-├── .env.example
+├── .env.example                    # non-secret settings
+├── secrets/                        # git-ignored secret files (scripts/init_secrets.py)
 ├── README.md
 ├── docs/                           # specs (source of truth), ADRs, reviews, runbooks
 ├── infra/
-│   ├── nginx/                      # edge config (security headers, SSE, limits)
-│   ├── redis/redis.conf            # noeviction, AOF, ACL file reference
-│   ├── minio/init.sh               # bucket, SSE, lifecycle, users & policies
+│   ├── nginx/                      # edge templates (dev, prod/TLS) + shared snippets/app.conf
+│   ├── redis/                      # redis.conf (noeviction, AOF) + entrypoint.sh (ACLs from secrets)
+│   ├── storage/                    # SeaweedFS S3 identities template + init (TTL backstop)
 │   └── observability/              # prometheus.yml, alert rules, grafana dashboard
 ├── samples/                        # public-domain demo PDFs (no sensitive content)
-├── scripts/                        # demo.sh, create_api_key.py, dlq tools
+├── scripts/                        # init_secrets.py, create_api_key.py, demo.sh, dlq tools
 ├── .github/workflows/              # ci.yml (lint/type/test/scan/e2e), release.yml
 ├── backend/
 │   ├── Dockerfile                  # multi-stage, non-root, read-only compatible
@@ -128,19 +129,30 @@ async-pdf-processor/
 | Aspect | `development` (default override) | `production` (`compose.prod.yml`) |
 |---|---|---|
 | Auth | API keys (may be disabled with `AUTH_DISABLED=true`) | API keys required; startup fails if auth is disabled |
-| Published ports | edge 8080, api 8000, MinIO console 9001, Redis 6379 | edge 443 only |
+| Published ports | edge 8080, api 8000, S3 18333, Redis 16379 (all bound to 127.0.0.1, overridable) | edge 443 only |
 | TLS | none | at the edge (certificate files mounted as secrets) |
 | Secrets | `.env` | Docker secrets via `*_FILE` variables |
-| Storage backend | `s3` (MinIO) or `local` | `s3` only |
+| Storage backend | `s3` (SeaweedFS) or `local` | `s3` only |
 | LLM policy | free tier allowed with a warning | paid tier or Vertex AI required ([ADR-0010](adr/0010-llm-data-handling-policy.md)) |
 | Resource limits | none | CPU and memory limits on every service |
 | Logs | pretty-printed allowed | JSON only |
+
+**Start-up order** (enforced with `depends_on` conditions, never just "started"):
+
+1. `redis` healthy (`PING` as the `healthcheck` ACL user).
+2. `storage` healthy: SeaweedFS master, filer **and** the S3 port all respond. They start at different times; checking only the master caused a race in M1.
+3. `storage-init` exits 0: it waits for the filer, retries, and verifies the TTL took effect.
+4. `api` healthy, then `edge`. `worker` needs `redis` and `storage` healthy.
+
+Both `api` and `worker` declare the same `build:` with `pull_policy: build`. A service that only names a locally built image may be pulled from a registry before it has been built.
+
+Readiness of the whole stack: `python3 scripts/compose_wait.py`. `docker compose up --wait` treats successful one-shot jobs as failures.
 
 **Networks:**
 
 - `public`: edge only.
 - `app`: edge ↔ api.
-- `data`: api/worker ↔ redis/minio. Marked internal, so it has no route outside the host.
+- `data`: api/worker ↔ redis/storage. Marked internal, so it has no route outside the host.
 - `egress`: workers → Gemini.
 
 ## 7. Cross-cutting concerns

@@ -4,10 +4,10 @@
 
 | Asset | Sensitivity | Where it lives |
 |---|---|---|
-| Uploaded PDFs | **May be confidential** (we don't know what users upload) | MinIO (encrypted, expires), Gemini (Gemini lane only) |
+| Uploaded PDFs | **May be confidential** (we don't know what users upload) | Object storage (expires after 24 h), Gemini (Gemini lane only) |
 | Parsed pages, summaries | Same as the source | Redis (TTL) |
 | API keys | Secret | Hashed in `API_KEYS_FILE`; plaintext only in the client |
-| Gemini key, MinIO and Redis credentials | Secret | Docker secrets (`*_FILE`) |
+| Gemini key, S3 and Redis credentials | Secret | Docker secrets (`*_FILE`) |
 
 **Trust boundaries:**
 
@@ -21,7 +21,7 @@
 
 | Threat | Example | Controls |
 |---|---|---|
-| **Spoofing** | Calls without a key, or with a stolen key | API keys (≥ 32 random bytes, stored as SHA-256 and compared in constant time); per-key revocation by removing it from the file and reloading (`SIGHUP`, or automatically within 30 s); TLS in production |
+| **Spoofing** | Calls without a key, or with a stolen key | API keys (≥ 32 random bytes, stored as SHA-256 and compared in constant time); per-key revocation by removing it from the file (`scripts/create_api_key.py --revoke`); the API picks up the change within 30 s; TLS in production |
 | **Tampering** | Altered object in storage; a stale worker overwriting state | SHA-256 recorded at upload and checked by the worker; fenced Lua writes ([ADR-0006](adr/0006-leases-and-fencing.md)); least-privilege storage users |
 | **Repudiation** | "I never uploaded that" | Structured audit log for upload and delete: principal, ids, sha256, IP, request id. Document content is never logged |
 | **Information disclosure** | Reading other users' results; secrets in logs; data used by the LLM provider | Owner checks with 404 for foreign ids; log redaction (`Authorization`, keys, file content); [ADR-0010](adr/0010-llm-data-handling-policy.md); results expire; `DELETE` erasure |
@@ -51,17 +51,18 @@
 - Secrets are read from `*_FILE`.
 - Nothing secret is baked into images or written to logs.
 - Startup refuses default credentials in production.
+- Secret files: `./secrets` is `0700`. The files are `0644` because Compose bind-mounts them and the containers run as different non-root users (Redis `redis`, storage uid 1000, app uid 10001). With Docker Swarm or Kubernetes, use native secrets with per-service ownership instead.
 - `.env` is listed in `.gitignore`.
 - `scripts/create_api_key.py` prints the plaintext key **once** and stores only its hash.
 
 ### Transport
 
 - TLS terminates at the edge in production; HTTP redirects to HTTPS; HSTS is on.
-- **Redis TLS** (`rediss://`) and MinIO TLS are supported. They're recommended whenever the data network crosses hosts.
+- **Redis TLS** (`rediss://`) and S3 TLS are supported. They're recommended whenever the data network crosses hosts.
 
 ### At rest
 
-- **MinIO:** server-side encryption.
+- **Object storage:** `S3_SSE=AES256` on managed S3 (AWS, R2, GCS). The bundled SeaweedFS relies on encrypting the host volume.
 - **Redis:** relies on encrypting the disk or volume (documented). Data is kept for a limited time.
 
 ### Edge headers
@@ -74,18 +75,21 @@
 ### Supply chain
 
 - Lockfiles: `uv.lock` and `package-lock.json`.
-- Base images pinned by digest.
+- Base images pinned to exact versions (`python:3.12.13-slim-trixie`, `redis:7.4-alpine`, `chrislusf/seaweedfs:4.52`, `nginx-unprivileged:1.28-alpine`). Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
 - CI runs `pip-audit` and `npm audit` (high or critical findings fail the build), `trivy` image scans (high or critical fail), `hadolint`, and generates an SBOM (CycloneDX).
 - Dependabot is enabled.
 
 ### Redis ACLs
 
+Generated at container start from secrets by `infra/redis/entrypoint.sh`:
+
 | User | Permissions |
 |---|---|
 | `default` | Disabled |
-| `api` | Read and write on `doc:*`, `batch:*`, `events:*`, `idx:*`, `idem:*`, `rl:api:*`, `cb:*` (read); `XADD` on `stream:*`; `XINFO`/`XPENDING`/`XRANGE` on `stream:*`; `EVALSHA` for the API's scripts |
-| `worker` | All keys used by the pipeline; `XREADGROUP`, `XACK`, `XCLAIM`, `XAUTOCLAIM`, `XPENDING`, `XGROUP CREATE` |
-| Both | Dangerous commands disabled: `FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `KEYS` |
+| `healthcheck` | `PING` only, no password; used by the container health check |
+| `api`, `worker` | Separate passwords. Command categories `@read @write @stream @scripting @transaction @connection @keyspace`, minus `@dangerous` and `@admin`. That removes `FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `KEYS`, `SHUTDOWN` and similar commands. Verified in M1 with a real Redis: `FLUSHALL` and `KEYS` return `NOPERM`; streams, scripts and data commands work. |
+
+Key patterns are `~*` for now. **Hardening option:** once the key families are final (M4), restrict each user to its own key families (e.g. the API doesn't need `lease:*`), and add `KEY_PREFIX` to the patterns when one is used.
 
 ## 4. Privacy
 

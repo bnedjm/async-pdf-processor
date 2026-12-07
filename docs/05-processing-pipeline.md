@@ -10,7 +10,7 @@ One `worker` container runs one asyncio process with these tasks:
 | **Heartbeat** | Every `HEARTBEAT_INTERVAL_SECONDS` (10): runs `lease_renew` for each in-flight job and refreshes `worker:{consumer}:alive`. A `LOST` result cancels that job's task (§3). |
 | **Reclaimer** | Every `RECLAIM_INTERVAL_SECONDS` (30), for each lane: takes over jobs from workers that died (§4). |
 | **Reconciler + object sweeper** | Run only on the elected leader. The reconciler runs every 60 s and re-drives stuck documents; the object sweeper runs every 5 min and enforces 24 h retention on uploads (§6). |
-| **Metrics server** | Prometheus endpoint on `METRICS_PORT` (9100). |
+| **Metrics server** | Prometheus endpoint on `METRICS_PORT` (9100). The worker is one process and never uses multiprocess mode. |
 | **Shutdown handler** | SIGTERM → stop the readers, wait up to `SHUTDOWN_GRACE_SECONDS` for in-flight jobs, release the leases of jobs that didn't finish so they can be reclaimed quickly, then exit. |
 
 - **Consumer name:** `{hostname}-{pid}-{random4}`. Unique per process start.

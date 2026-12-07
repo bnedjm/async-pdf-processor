@@ -1,0 +1,36 @@
+# Production edge: TLS termination + HTTP->HTTPS redirect. Rendered with envsubst.
+upstream api_upstream {
+    server api:8000;
+    keepalive 32;
+}
+
+server_tokens off;
+
+server {
+    listen 8080;
+    server_name ${EDGE_SERVER_NAME};
+    location = /edge-health { access_log off; return 200 "ok\n"; }
+    location / { return 308 https://$host$request_uri; }
+}
+
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name ${EDGE_SERVER_NAME};
+
+    ssl_certificate     /run/secrets/tls_cert;
+    ssl_certificate_key /run/secrets/tls_key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+
+    client_max_body_size ${MAX_REQUEST_MB}m;
+    client_body_timeout 60s;
+    client_header_timeout 15s;
+    send_timeout 60s;
+
+    include /etc/nginx/snippets/app.conf;
+}

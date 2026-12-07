@@ -1,0 +1,28 @@
+# Edge (docs/02-architecture.md §1, docs/08 §3). Rendered by the nginx image's
+# envsubst step: ${EDGE_SERVER_NAME}, ${MAX_REQUEST_MB}.
+
+upstream api_upstream {
+    server api:8000;
+    keepalive 32;
+}
+
+# Hide upstream version details.
+server_tokens off;
+
+server {
+    listen 8080;
+    server_name ${EDGE_SERVER_NAME};
+
+    # Layer 1 of the upload limits (docs/03 "Upload limits").
+    client_max_body_size ${MAX_REQUEST_MB}m;
+    client_body_timeout 60s;
+    client_header_timeout 15s;
+    send_timeout 60s;
+
+    include /etc/nginx/snippets/app.conf;
+
+    location = /edge-health {
+        access_log off;
+        return 200 "ok\n";
+    }
+}
