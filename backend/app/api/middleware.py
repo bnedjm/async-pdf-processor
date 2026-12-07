@@ -10,6 +10,7 @@ RequestContextMiddleware:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -19,7 +20,8 @@ from typing import Any
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.observability.context import scoped
+from app.domain.errors import RequestTooLarge
+from app.observability.context import request_id, scoped
 from app.observability.metrics import HTTP_LATENCY, HTTP_REQUESTS
 
 access_logger = logging.getLogger("app.access")
@@ -97,3 +99,77 @@ def _header(scope: Scope, name: bytes) -> str | None:
 def _client_ip(scope: Scope) -> str | None:
     client = scope.get("client")
     return str(client[0]) if client else None
+
+
+class BodyLimitMiddleware:
+    """Layer 2 of the upload limits (docs/03 "Upload limits").
+
+    * ``Content-Length`` above the limit -> 413 immediately, the body is never read.
+    * Otherwise (including chunked bodies) bytes are counted as they arrive and the
+      request is aborted with 413 as soon as the limit is crossed, so oversized
+      uploads are not spooled to disk in full.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH"}:
+            await self.app(scope, receive, send)
+            return
+
+        declared = _header(scope, b"content-length")
+        if declared is not None:
+            try:
+                too_big = int(declared) > self.max_bytes
+            except ValueError:
+                too_big = False
+            if too_big:
+                await _send_problem(scope, send, self.max_bytes)
+                return
+
+        received = 0
+        limit = self.max_bytes
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    raise RequestTooLarge(_too_large_detail(limit))
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+def _too_large_detail(limit: int) -> str:
+    return f"Request body exceeds {limit // 1_048_576} MB."
+
+
+async def _send_problem(scope: Scope, send: Send, limit: int) -> None:
+    error = RequestTooLarge(_too_large_detail(limit))
+    body = json.dumps(
+        {
+            "type": error.problem_type(),
+            "title": error.title,
+            "status": error.status,
+            "detail": error.detail,
+            "instance": scope.get("path", ""),
+            "code": error.code,
+            "request_id": request_id(),
+        }
+    ).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": error.status,
+            "headers": [
+                (b"content-type", b"application/problem+json"),
+                (b"content-length", str(len(body)).encode()),
+                (b"connection", b"close"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})

@@ -51,7 +51,8 @@ Every key belonging to a document gets its TTL when created, and the TTL is refr
 | `deliveries` | int | Copied from the stream's pending list each time a lane starts (for display) |
 | `model`, `prompt_version`, `parser_version` | string | For reproducibility |
 | `trace_parent` | string | W3C `traceparent` of the upload request |
-| `created_at`, `updated_at`, `parse_started_at`, `parse_finished_at`, `summary_started_at`, `finished_at` | RFC 3339 | |
+| `created_at`, `updated_at`, `parse_started_at`, `parse_finished_at`, `summary_started_at`, `finished_at` | RFC 3339 (ms, `Z`) |
+| `expires_at` | RFC 3339 | When the record's TTL runs out; updated whenever the TTL is refreshed | |
 
 - **One module owns these hashes.** Only `repository.py` and the Lua scripts read or write them, converting to and from the pydantic models in `app/domain/models.py`.
 - **Pages are stored apart** in `doc:{doc_id}:pages`, so status polling never loads large page contents.
@@ -69,7 +70,7 @@ Each lane has its own stream, all read by one consumer group called `workers`.
 | `enqueued_at` | RFC 3339 | Used for the queue-wait metric |
 | `traceparent` | W3C | Carries the trace context across the queue |
 
-- **Group setup:** created at startup with `XGROUP CREATE <stream> workers $ MKSTREAM`. A `BUSYGROUP` error (the group already exists) is ignored.
+- **Group setup:** the API (at startup and on readiness) and the worker both run `XGROUP CREATE <stream> workers 0 MKSTREAM`; `BUSYGROUP` is ignored. The id is `0`, not `$`: whichever process starts first, a job already in the stream can never be skipped. Stage guards make re-reading harmless.
 - **Delivery counts** come from Redis's own count for each pending job: `XPENDING` reports it and `XCLAIM` increments it. We don't keep a separate counter.
 
 ### `stream:dead` entry
@@ -130,8 +131,8 @@ The scripts live in `app/infra/redis/lua/*.lua` and are loaded at startup with `
 | `commit_summary` | Checks the token, sets `summary` or `summary_error`, status → `completed`, `finished_at`. `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`, refresh TTLs. |
 | `fail_document` | Checks the token, or the reclaimer's exclusive claim. Status → `failed` with error fields, `XADD stream:dead`, `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`. |
 | `release_lease` | If the token matches, `DEL lease`. The job stays unacked, so it is redelivered later (used for transient-failure exhaustion and deadlines). |
-| `cancel_document` | Status → `cancelled` (if not terminal), `DEL lease`, `XADD` an event, `ZREM idx:inflight`. The API then deletes the data keys and the object. |
-| `token_bucket_take` | Refill from Redis `TIME`, take n tokens or return the wait in ms. Used for RPM, TPM and API rate limits. |
+| `cancel_document` | Always `DEL lease` and `ZREM idx:inflight`. If the document isn't terminal: status → `cancelled`, `finished_at`, `XADD` a `cancelled` event. Returns 0 (missing), 1 (cancelled), 2 (already terminal). The API then erases the data keys, appends a `deleted` event and deletes the object. |
+| `token_bucket_take` | Refill from Redis `TIME`, take n tokens or return the wait in ms; returns `{allowed, remaining, wait_ms}`. Used for API upload limits (M2) and the RPM/TPM buckets (M5). Needs `+time` in the Redis ACL (`TIME` is only in `@fast`). |
 | `leader_acquire_renew` | `SET NX PX`, or `PEXPIRE` when the caller already holds it. |
 
 **Upload creation** uses `MULTI`/`EXEC` rather than Lua. It has no conditions to check, and keeping it in a transaction keeps large file metadata out of script arguments. In one transaction it:

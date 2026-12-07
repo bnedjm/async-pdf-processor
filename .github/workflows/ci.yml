@@ -115,7 +115,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - name: secrets
-        run: python3 scripts/init_secrets.py > /dev/null
+        run: |
+          python3 scripts/init_secrets.py > /tmp/init.txt
+          key=$(awk '/demo-user/ {print $NF}' /tmp/init.txt)
+          echo "::add-mask::$key"
+          echo "API_KEY=$key" >> "$GITHUB_ENV"
       - name: validate compose (dev and prod)
         run: |
           docker compose config --quiet
@@ -142,6 +146,24 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health/ready)" != "200"
           # Worker is healthy and the bucket TTL init finished
           docker compose ps --format json worker | grep -q '"Health":"healthy"'
+          # Ingestion through the edge, as the restricted Redis/S3 identities (M2)
+          A="Authorization: Bearer ${API_KEY}"
+          E=http://localhost:8080/api/v1
+          python3 backend/tests/pdf_factory.py /tmp/a.pdf "hello" "world"
+          code=$(curl -s -o /tmp/up.json -w '%{http_code}' -H "$A" -H "Idempotency-Key: ci-1" \
+            -F parser=pypdf -F files=@/tmp/a.pdf -F files=@/tmp/a.pdf "$E/documents")
+          test "$code" = "202"
+          batch=$(jq -r .batch_id /tmp/up.json); doc=$(jq -r '.documents[0].id' /tmp/up.json)
+          replay=$(curl -s -D - -o /dev/null -H "$A" -H "Idempotency-Key: ci-1" \
+            -F parser=pypdf -F files=@/tmp/a.pdf -F files=@/tmp/a.pdf "$E/documents")
+          echo "$replay" | grep -qi '^idempotent-replayed: true'
+          test "$(curl -s -H "$A" "$E/batches/$batch" | jq -r .document_count)" = "2"
+          test "$(curl -s -H "$A" "$E/batches" | jq '.items | length')" = "1"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/documents/$doc")" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/parsers")" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -F parser=pypdf -F files=@/tmp/a.pdf "$E/documents")" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "$A" "$E/batches/$batch")" = "204"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/batches/$batch")" = "404"
           # Body-size limit at the edge (layer 1)
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)

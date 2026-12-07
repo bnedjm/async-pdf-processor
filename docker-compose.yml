@@ -118,7 +118,11 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       MAX_REQUEST_MB: ${MAX_REQUEST_MB:-100}
       FORWARDED_ALLOW_IPS: "*"
+      # Multipart uploads spool to disk above 1 MB; keep them off the small /tmp tmpfs.
+      TMPDIR: /spool
     tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes:
+      - api-spool:/spool
     secrets:
       [redis_api_password, s3_api_access_key, s3_api_secret_key, gemini_api_key, api_keys]
     networks: [app, data]
@@ -190,6 +194,7 @@ networks:
 volumes:
   redis-data: {}
   storage-data: {}
+  api-spool: {}
 
 secrets:
   redis_api_password: { file: ./secrets/redis_api_password }
