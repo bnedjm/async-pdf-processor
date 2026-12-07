@@ -69,11 +69,17 @@ services:
       [s3_api_access_key, s3_api_secret_key, s3_worker_access_key, s3_worker_secret_key]
     networks: [data]
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9333/cluster/status"]
+      # Master, filer and the S3 port must all be up (they start at different times).
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:9333/cluster/status &&
+          wget -q -O /dev/null http://127.0.0.1:8888/ &&
+          nc -z 127.0.0.1 8333
       interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
 
   storage-init:
     image: chrislusf/seaweedfs:4.52
