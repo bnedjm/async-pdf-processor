@@ -74,7 +74,7 @@
 ### Supply chain
 
 - Lockfiles: `uv.lock` and `package-lock.json`.
-- Base images pinned to exact versions (`python:3.12.13-slim-bookworm`, `redis:7.4-alpine`, `chrislusf/seaweedfs:4.52`, `nginx-unprivileged:1.28-alpine`). Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
+- Base images pinned to exact versions (`python:3.12.13-slim-trixie`, `redis:7.4-alpine`, `chrislusf/seaweedfs:4.52`, `nginx-unprivileged:1.28-alpine`). Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
 - CI runs `pip-audit` and `npm audit` (high or critical findings fail the build), `trivy` image scans (high or critical fail), `hadolint`, and generates an SBOM (CycloneDX).
 - Dependabot is enabled.
 

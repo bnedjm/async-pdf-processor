@@ -91,14 +91,22 @@ jobs:
           tags: async-pdf-processor:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: trivy (HIGH/CRITICAL, fixed only)
+      - name: trivy scan (HIGH/CRITICAL, fixed only)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: async-pdf-processor:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          exit-code: "1"
-          format: table
+          exit-code: "0"
+          format: json
+          output: trivy.json
+      - name: trivy gate (findings become annotations)
+        run: |
+          count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy.json)
+          jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? |
+            "::error title=\(.VulnerabilityID) \(.Severity)::\($t) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' trivy.json | head -40
+          echo "fixable HIGH/CRITICAL vulnerabilities: $count"
+          test "$count" -eq 0
 
   e2e:
     name: e2e · docker compose stack

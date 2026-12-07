@@ -5,7 +5,7 @@
 ARG PYTHON_VERSION=3.12.13
 
 # ---- build: resolve dependencies from the lockfile into a venv -------------------
-FROM python:${PYTHON_VERSION}-slim-bookworm AS build
+FROM python:${PYTHON_VERSION}-slim-trixie AS build
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     UV_COMPILE_BYTECODE=1 \
@@ -20,7 +20,7 @@ COPY app ./app
 RUN uv sync --frozen --no-dev --no-editable
 
 # ---- runtime: minimal, non-root, read-only-rootfs compatible ----------------------
-FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
+FROM python:${PYTHON_VERSION}-slim-trixie AS runtime
 LABEL org.opencontainers.image.source="https://github.com/bnedjm/async-pdf-processor" \
       org.opencontainers.image.title="async-pdf-processor" \
       org.opencontainers.image.licenses="Proprietary"
@@ -29,6 +29,11 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
     PYTHONFAULTHANDLER=1 \
     WORKER_HEARTBEAT_FILE=/tmp/worker-heartbeat
+# Pull Debian security fixes published after the base image was built.
+# hadolint ignore=DL3008,DL3005
+RUN apt-get update \
+ && apt-get -y --no-install-recommends upgrade \
+ && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid app --home-dir /nonexistent --shell /usr/sbin/nologin app
 COPY --from=build --chown=root:root /opt/venv /opt/venv
