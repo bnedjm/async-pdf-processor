@@ -160,7 +160,7 @@ services:
 
   edge:
     <<: *hardening
-    image: nginxinc/nginx-unprivileged:1.28-alpine
+    image: nginxinc/nginx-unprivileged:1.31-alpine
     environment:
       EDGE_SERVER_NAME: ${EDGE_SERVER_NAME:-localhost}
       MAX_REQUEST_MB: ${MAX_REQUEST_MB:-100}
