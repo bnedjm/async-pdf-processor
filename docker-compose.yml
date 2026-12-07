@@ -85,6 +85,7 @@ services:
       S3_BUCKET: ${S3_BUCKET:-documents}
       UPLOAD_LIFECYCLE_BACKSTOP_DAYS: ${UPLOAD_LIFECYCLE_BACKSTOP_DAYS:-2}
       SEAWEED_MASTER: storage:9333
+      SEAWEED_FILER: storage:8888
     volumes:
       - ./infra/storage/init.sh:/opt/storage/init.sh:ro
     tmpfs: ["/tmp:size=8m,mode=1777"]

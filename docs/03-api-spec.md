@@ -288,7 +288,7 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, cre
 | Endpoint | Behaviour |
 |---|---|
 | `GET /health/live` | `200 {"status":"ok"}` whenever the event loop is responsive |
-| `GET /health/ready` | Checks Redis `PING`, Lua scripts loaded, storage `HeadBucket`; each with a 1 s timeout. Returns `200` with per-check results, or `503` naming the check that failed. |
+| `GET /health/ready` | Checks Redis `PING`, Lua scripts loaded, storage `ListObjectsV2` (1 key; works with List-only identities); each with a 1 s timeout. Returns `200` with per-check results, or `503` naming the check that failed. |
 
 ---
 

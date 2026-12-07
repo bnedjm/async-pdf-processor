@@ -139,13 +139,15 @@ class S3Storage:
         return await self._run(_delete)
 
     async def healthcheck(self) -> None:
-        def _head() -> None:
+        # ListObjectsV2 (1 key) rather than HeadBucket: least-privilege identities may have
+        # List but not Read (SeaweedFS authorises HeadBucket as Read).
+        def _probe() -> None:
             try:
-                self._client.head_bucket(Bucket=self._bucket)
+                self._client.list_objects_v2(Bucket=self._bucket, MaxKeys=1)
             except (BotoCoreError, ClientError) as exc:
-                raise StorageUnavailableError(f"head_bucket {self._bucket}: {exc}") from exc
+                raise StorageUnavailableError(f"list_objects {self._bucket}: {exc}") from exc
 
-        await self._run(_head)
+        await self._run(_probe)
 
     async def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
