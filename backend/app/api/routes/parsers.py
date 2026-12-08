@@ -54,11 +54,7 @@ async def parsers(services: ServicesDep, _principal: PrincipalDep) -> ParsersOut
                 available=settings.gemini_parser_available,
                 reason=None
                 if settings.gemini_parser_available
-                else (
-                    "Gemini parse lane not implemented yet (M6)"
-                    if llm
-                    else "no LLM backend configured"
-                ),
+                else ("Gemini parse lane disabled" if llm else "no LLM backend configured"),
             ),
         ],
         llm=LlmInfo(

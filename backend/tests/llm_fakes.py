@@ -137,3 +137,55 @@ def make_client(
     if sleep is None:
         return GeminiClient(settings, models, quota, circuit)
     return GeminiClient(settings, models, quota, circuit, sleep=sleep)
+
+
+def pdf_page_texts(contents: Any) -> list[str]:
+    """Text of each page of the PDF part in a request (what the model "sees")."""
+    import io
+
+    import pypdf
+
+    for part in contents:
+        if isinstance(part, types.Part) and part.inline_data is not None:
+            reader = pypdf.PdfReader(io.BytesIO(part.inline_data.data or b""))
+            return [(p.extract_text() or "").strip() for p in reader.pages]
+    raise AssertionError("no PDF part in the request")
+
+
+@dataclass
+class PdfModels:
+    """Fake for the Gemini parser. ``answer(texts, structured)`` returns a response for a
+    request whose PDF has pages ``texts``; ``structured`` is True for chunk calls."""
+
+    answer: Callable[[list[str], bool], types.GenerateContentResponse | BaseException]
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    async def generate_content(
+        self, *, model: str, contents: Any, config: types.GenerateContentConfig | None = None
+    ) -> types.GenerateContentResponse:
+        texts = pdf_page_texts(contents)
+        structured = bool(config and config.response_mime_type == "application/json")
+        self.calls.append({"texts": texts, "structured": structured, "config": config})
+        outcome = self.answer(texts, structured)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def pages_json(
+    texts: list[str], numbering: list[int] | None = None
+) -> types.GenerateContentResponse:
+    import json
+
+    numbers = numbering or list(range(1, len(texts) + 1))
+    body = {
+        "pages": [
+            {"page_number": n, "markdown": f"# {t}"} for n, t in zip(numbers, texts, strict=False)
+        ]
+    }
+    return response(json.dumps(body))
+
+
+def faithful(texts: list[str], structured: bool) -> types.GenerateContentResponse:
+    """A well-behaved model."""
+    return pages_json(texts) if structured else response(f"# {texts[0]}")

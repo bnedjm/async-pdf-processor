@@ -36,10 +36,17 @@ works: documents complete with `summary_error: summarizer_unavailable`.
 
    Both samples should now finish with a Markdown summary and no `summary_error`.
 
-## 2. Live smoke test
+## 2. Gemini parser (Markdown)
 
-Sends the 4-page public sample's text to Gemini and checks that the summary has an
-overview and bullet points:
+```bash
+scripts/demo.sh -p gemini samples/latex-4-pages.pdf
+```
+
+Each upload costs about one request per 10 pages (`GEMINI_PAGES_PER_CHUNK`), plus fallbacks, plus the summary, all from the same RPM/RPD budget. On the free tier, a 117-page PDF is about 13 requests. Warnings such as `page_blocked:[3]` or `page_truncated:[7]` mean the document completed, but those pages are empty or cut short.
+
+## 2b. Live smoke test
+
+Sends the 4-page public sample to Gemini twice: its text for a summary (overview and bullet points), and the PDF itself for per-page Markdown:
 
 ```bash
 cd backend

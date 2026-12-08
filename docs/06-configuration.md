@@ -109,7 +109,8 @@ In production the process won't start if any of these is true:
 | `GEMINI_TOKENS_PER_PDF_PAGE` | `600` | Estimate, corrected by actual usage |
 | `GEMINI_PAGES_PER_CHUNK` | `10` | |
 | `GEMINI_MAX_INLINE_BYTES` | `15000000` | |
-| `GEMINI_CHUNK_CONCURRENCY` | `2` | |
+| `GEMINI_CHUNK_CONCURRENCY` | `2` | Chunk calls in flight per document (all still through the shared quota) |
+| `GEMINI_OUTPUT_TOKENS_PER_PAGE` | `2048` | Output budget per page in a chunk call; a chunk hitting it is split in half |
 | `GEMINI_TIMEOUT_SECONDS` | `120` | Per request |
 | `LLM_MAX_RETRIES` | `4` | |
 | `CB_FAILURE_THRESHOLD` / `CB_OPEN_SECONDS` | `5` / `60` | |

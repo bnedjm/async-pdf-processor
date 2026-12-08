@@ -174,11 +174,20 @@ class GeminiClient:
             await self._close()
 
     def _config(
-        self, system_instruction: str, max_output_tokens: int
+        self,
+        system_instruction: str,
+        max_output_tokens: int,
+        response_json_schema: dict[str, Any] | None = None,
     ) -> types.GenerateContentConfig:
         # Temperature stays at the default: Google recommends 1.0 for Gemini 3 models
         # (lower values can cause looping). Thinking is constrained explicitly.
+        structured: dict[str, Any] = (
+            {"response_mime_type": "application/json", "response_json_schema": response_json_schema}
+            if response_json_schema is not None
+            else {}
+        )
         return types.GenerateContentConfig(
+            **structured,
             system_instruction=system_instruction,
             max_output_tokens=max_output_tokens,
             # No tools are passed; also silences the SDK's per-call "AFC is enabled" log.
@@ -208,12 +217,13 @@ class GeminiClient:
         estimated_input_tokens: int,
         max_output_tokens: int,
         purpose: str,
+        response_json_schema: dict[str, Any] | None = None,
     ) -> LlmResult:
         """One logical request, retried up to ``LLM_MAX_RETRIES`` times on transient
         failures. Raises LlmBlockedError / LlmBadRequestError (permanent) or a
         TransientError subclass once retries are exhausted."""
         attempts = self.settings.llm_max_retries + 1
-        config = self._config(system_instruction, max_output_tokens)
+        config = self._config(system_instruction, max_output_tokens, response_json_schema)
         # Retries of this request keep the half-open probe; other requests don't get it.
         request_id = f"{self.circuit.caller}:{secrets.token_hex(6)}"
         for attempt in range(1, attempts + 1):

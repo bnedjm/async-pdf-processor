@@ -68,3 +68,41 @@ async def test_real_summary_of_a_public_sample(
     assert len(summary) > 80
     assert summary.count("\n- ") + summary.count("\n* ") >= 2  # overview + bullets
     assert "here is" not in summary.lower()[:40]
+
+
+async def test_real_markdown_parse_of_a_public_sample(
+    redis_client: Redis, make_settings: Callable[..., Settings]
+) -> None:
+    """M6 exit criterion: the 4-page public sample becomes sensible per-page Markdown."""
+    from app.parsers.gemini_parser import GeminiParser
+    from app.parsers.sandbox import Sandbox
+
+    overrides: dict[str, object] = {"gemini_api_key": LIVE_KEY, "llm_max_retries": 2}
+    if LIVE_MODEL:
+        overrides["gemini_model"] = LIVE_MODEL
+    settings = make_settings(**overrides)
+    scripts = ScriptRegistry(redis_client)
+    await scripts.load_all()
+    keys = Keys(settings.key_prefix)
+    quota = LlmQuota(
+        scripts, keys, rpm=settings.gemini_rpm, tpm=settings.gemini_tpm, rpd=settings.gemini_rpd
+    )
+    circuit = CircuitBreaker(
+        scripts, keys, failure_threshold=5, open_seconds=60, probe_ttl_seconds=150
+    )
+    client = build_gemini_client(settings, quota, circuit)
+    sandbox = Sandbox(workers=1, max_tasks=10, timeout_seconds=60, memory_mb=1024)
+    try:
+        parser = GeminiParser(sandbox, client, settings)
+        result = await parser.parse(SAMPLE.read_bytes())
+    finally:
+        sandbox.close()
+        await client.aclose()
+
+    for number, page in enumerate(result.pages, start=1):
+        print(f"\n--- page {number} ({parser.version}) ---\n{page[:600]}")
+    print(f"\nwarnings: {result.warnings}")
+    assert len(result.pages) == 4
+    assert sum(len(p) for p in result.pages) > 1000
+    assert "text without a meaning" in result.pages[0].lower()
+    assert not any(w.startswith(("page_blocked", "page_failed")) for w in result.warnings)

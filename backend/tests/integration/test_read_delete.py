@@ -234,8 +234,8 @@ async def test_parsers_endpoint_notices(
 
     async with running_app(make_settings, gemini_api_key="k") as (_app, client):
         unpaid = (await client.get("/api/v1/parsers")).json()
-    assert unpaid["parsers"][1]["available"] is False  # until the M6 lane exists
-    assert unpaid["parsers"][1]["reason"] == "Gemini parse lane not implemented yet (M6)"
+    assert unpaid["parsers"][1]["available"] is True
+    assert unpaid["parsers"][1]["reason"] is None
     assert unpaid["llm"]["available"] is True  # summaries do use Gemini
     assert "human reviewers" in unpaid["llm"]["data_notice"]
 
