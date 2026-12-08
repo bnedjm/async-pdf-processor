@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from app.api.deps import PrincipalDep, ServicesDep
 from app.config import GeminiBackend, Settings
 from app.domain.enums import ContentFormat, ParserType
-from app.domain.models import LlmInfo, ParserInfo, ParsersOut
+from app.domain.models import LlmInfo, ParserInfo, ParsersOut, UploadLimits
 
 router = APIRouter(prefix="/api/v1", tags=["parsers"])
 
@@ -63,5 +63,11 @@ async def parsers(services: ServicesDep, _principal: PrincipalDep) -> ParsersOut
             available=llm,
             circuit=await services.circuit_state() if llm else "closed",
             data_notice=data_notice(settings),
+        ),
+        limits=UploadLimits(
+            max_file_bytes=settings.max_file_size_bytes,
+            max_files=settings.max_files_per_request,
+            max_request_bytes=settings.max_request_bytes,
+            max_pages=settings.max_pages,
         ),
     )

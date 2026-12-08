@@ -82,6 +82,27 @@ jobs:
           [[ "$KEY" == app_* ]]
           python3 scripts/create_api_key.py --revoke ci-user --file /tmp/keys.json
 
+  frontend:
+    name: frontend · types, lint, tests, build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -b
+      - run: npx eslint . --max-warnings 0
+      - run: npx vitest run
+      - run: npx vite build
+      - name: npm audit (runtime dependencies)
+        run: npm audit --omit=dev --audit-level=high
+
   image:
     name: image · hadolint, build, trivy
     runs-on: ubuntu-24.04
@@ -90,6 +111,10 @@ jobs:
       - uses: hadolint/hadolint-action@v3.5.0
         with:
           dockerfile: backend/Dockerfile
+          failure-threshold: warning
+      - uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: infra/nginx/Dockerfile
           failure-threshold: warning
       - uses: docker/setup-buildx-action@v4.4.1
       - uses: docker/build-push-action@v7.4.0
@@ -119,7 +144,7 @@ jobs:
   e2e:
     name: e2e · docker compose stack
     runs-on: ubuntu-24.04
-    needs: [backend, image]
+    needs: [backend, frontend, image]
     steps:
       - uses: actions/checkout@v7.0.1
       - name: secrets
@@ -214,6 +239,26 @@ jobs:
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: browser smoke test (Playwright, upload to completed through the edge)
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: http://localhost:8080
+          E2E_API_KEY: ${{ env.API_KEY }}
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          if ! npx playwright test; then
+            jq -r '.. | objects | select(.status? == "failed" or .status? == "unexpected") | .errors?[]?.message? // empty' \
+              test-results/results.json 2>/dev/null | head -c 3000 | tr '\n' ' ' \
+              | sed 's/^/::error title=playwright::/'
+            exit 1
+          fi
       - name: observability profile (metrics, alerts, dashboard, traces)
         timeout-minutes: 12
         env:

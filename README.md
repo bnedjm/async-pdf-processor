@@ -4,12 +4,11 @@ An asynchronous PDF processing service. Upload PDFs, choose a parser (**PyPDF** 
 text or **Gemini** for Markdown), and get back the content of every page plus a summary of
 each file, with live progress over Server-Sent Events.
 
-Built with FastAPI, Redis Streams, SeaweedFS (S3) and Docker Compose. A React frontend is
-the next milestone (M8).
+Built with FastAPI, Redis Streams, SeaweedFS (S3), React and Docker Compose.
 
-> **Status:** M7. Parsing (PyPDF in a sandbox, Gemini in chunks with fallbacks), Gemini
-> summaries, crash recovery, live updates (SSE), metrics, traces, dashboards and runbooks
-> are in place. See the [implementation plan](docs/07-implementation-plan.md).
+> **Status:** M8. A web app, parsing (PyPDF in a sandbox, Gemini in chunks with
+> fallbacks), Gemini summaries, crash recovery, live updates (SSE), metrics, traces,
+> dashboards and runbooks are in place. See the [implementation plan](docs/07-implementation-plan.md).
 
 > **Data notice:** this project uses the **free tier** of the Gemini API by default. Google
 > may use content sent to the free tier to improve its products, and human reviewers may
@@ -22,6 +21,7 @@ they can be pasted into **zsh** (the macOS default) as well as bash.
 ## Contents
 
 - [Quick start](#quick-start-docker)
+- [The web app](#the-web-app)
 - [Gemini: key and limits](#gemini-key-and-limits)
 - [Using the API](#using-the-api)
 - [How it works](#how-it-works)
@@ -62,7 +62,7 @@ they can be pasted into **zsh** (the macOS default) as well as bash.
 
 | What | Where |
 |---|---|
-| Edge (the public entry point) | http://localhost:8080 |
+| Web app and API (the edge) | http://localhost:8080 |
 | API directly (development only) | http://127.0.0.1:8000, Swagger UI at `/docs` |
 | Readiness | `curl http://127.0.0.1:8000/health/ready` |
 | S3 (SeaweedFS, development only) | http://127.0.0.1:18333 |
@@ -74,6 +74,24 @@ If these ports clash with something on your machine, change `EDGE_PORT`, `API_PO
 **Production:** `docker compose -f docker-compose.yml -f compose.prod.yml up -d`. It needs
 `secrets/tls_cert.pem` and `secrets/tls_key.pem` and refuses unsafe settings at startup
 ([docs/06](docs/06-configuration.md)).
+
+## The web app
+
+Open http://localhost:8080 and paste an API key (from `init_secrets.py` or
+`python3 scripts/create_api_key.py --id your-name`). The key stays in that browser tab
+and is forgotten when you close it.
+
+- **Upload:** drop PDFs or choose files, pick plain text (PyPDF) or Markdown (Gemini), and
+  upload. Files are checked against the server's limits before anything is sent.
+- **Follow:** the batch view updates live (Server-Sent Events, with polling as a
+  fallback). Each status change is also announced to screen readers.
+- **Read:** each document shows its summary and its pages. The row of marks above a page
+  is the **page strip**: one mark per page, click (or use the arrow keys) to jump; marks
+  with a red edge have a warning (no text, blocked, cut short).
+- **History:** your uploads from the last 24 hours, in the left column.
+
+Markdown from Gemini is rendered without raw HTML, links open without a referrer, and
+images in the content are shown as links rather than loaded.
 
 ## Gemini: key and limits
 
@@ -266,7 +284,19 @@ uv run pytest --cov
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
-The tests run against real Redis, real sandbox processes and, for the chaos tests, real
+Frontend (Node 22), with the Compose stack running on :8080 for the API:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+It serves on http://localhost:5173 and proxies `/api` to the edge. Checks:
+`npx tsc -b && npx eslint . && npx vitest run`. The browser smoke test needs the stack:
+`npx playwright install chromium && E2E_API_KEY=app_PASTE_KEY npx playwright test`.
+
+The backend tests run against real Redis, real sandbox processes and, for the chaos tests, real
 worker processes. Tests that call the real Gemini API are marked `live` and skipped by
 default ([runbook](docs/runbooks/gemini.md)).
 
@@ -278,14 +308,17 @@ backend/app/
   parsers/    PyPDF and Gemini parsers, the sandbox, PDF chunking
   llm/        Gemini client, shared quota, circuit breaker, versioned prompts
   infra/      Redis (keys, Lua scripts) and object storage
+frontend/src/
+  api/        typed API client, SSE over fetch (resume, polling fallback)
+  components/ upload, history, batch view, document reader, page strip, safe Markdown
 docs/         specs, ADRs, runbooks
-infra/        nginx, Redis, SeaweedFS, observability (Prometheus, Grafana)
+infra/        nginx (edge image with the web app), Redis, SeaweedFS, observability
 scripts/      demo.sh, key and secret tools
 ```
 
-CI runs lint, types and tests, builds and scans the image, runs the whole Compose stack
-end to end (including the demo, SSE through the edge and the observability profile) and
-scans the history for secrets.
+CI runs lint, types and tests for both backend and frontend, builds and scans the image,
+runs the whole Compose stack end to end (the demo, SSE through the edge, a Playwright
+browser test of the web app, the observability profile) and scans the history for secrets.
 
 ## Documentation
 

@@ -121,7 +121,7 @@ async-pdf-processor/
 │   │   ├── api/                    # app factory, middleware, routers, auth, deps
 │   │   └── worker/                 # runner, lane reader, heartbeat, reclaimer, reconciler
 │   └── tests/ (unit/ integration/ contract/ chaos/ load/)
-└── frontend/                       # M8: Vite + React + TS (served by edge)
+└── frontend/                       # Vite + React + TS strict; built into the edge image (infra/nginx/Dockerfile)
 ```
 
 ## 6. Deployment profiles

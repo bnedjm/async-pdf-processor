@@ -1,0 +1,738 @@
+/* PDF processor: a light table for proofs.
+   Cool work surface, documents as white sheets, a proofing blue for action and progress,
+   a correction red for problems. One bold element: the page strip. */
+
+:root {
+  --table: #e6ecf0;        /* the work surface */
+  --table-edge: #cfd8de;   /* rules and outlines on the surface */
+  --sheet: #ffffff;        /* paper */
+  --ink: #1d2731;          /* text */
+  --graphite: #56636d;     /* secondary text */
+  --proof: #1f5ab5;        /* actions, current position, work in progress */
+  --proof-soft: #d6e2f5;
+  --correction: #b02a21;   /* failures and warnings */
+  --correction-soft: #f6e0dd;
+  --done: #2b6e46;
+
+  --ui: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+  --text: "Source Serif 4 Variable", Georgia, serif;
+
+  /* Major-third scale on a 17px base. */
+  --step--1: 0.8rem;
+  --step-0: 1rem;
+  --step-1: 1.25rem;
+  --step-2: 1.563rem;
+  --step-3: 1.953rem;
+
+  --radius-control: 6px;
+  --radius-sheet: 2px; /* paper has near-square corners; controls are softer */
+  --sheet-shadow: 0 1px 0 var(--table-edge), 0 6px 18px -10px rgb(29 39 49 / 35%);
+
+  font-size: 106.25%; /* 17px */
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--table);
+  color: var(--ink);
+  font-family: var(--ui);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.2;
+  margin: 0;
+  font-weight: 700;
+}
+
+code {
+  font-size: 0.92em;
+  background: var(--proof-soft);
+  padding: 0.05em 0.3em;
+  border-radius: 3px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--proof);
+  outline-offset: 2px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.primary {
+  background: var(--proof);
+  color: #fff;
+  border: 0;
+  border-radius: var(--radius-control);
+  padding: 0.6rem 1.2rem;
+  font-weight: 700;
+}
+
+.primary:hover:not(:disabled) {
+  background: #194a96;
+}
+
+.primary:disabled {
+  background: #9aa8b3;
+}
+
+.quiet,
+.pager button {
+  background: transparent;
+  border: 1px solid var(--table-edge);
+  border-radius: var(--radius-control);
+  padding: 0.4rem 0.8rem;
+  color: var(--ink);
+}
+
+.quiet:hover:not(:disabled),
+.pager button:hover:not(:disabled) {
+  border-color: var(--graphite);
+}
+
+.pager button:disabled {
+  color: var(--graphite);
+  opacity: 0.6;
+}
+
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--proof);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.hint,
+.muted {
+  color: var(--graphite);
+}
+
+.hint {
+  font-size: var(--step--1);
+}
+
+.error {
+  color: var(--correction);
+  margin: 0.4rem 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -3rem;
+  background: var(--sheet);
+  padding: 0.5rem 1rem;
+  z-index: 2;
+}
+
+.skip-link:focus {
+  top: 1rem;
+}
+
+/* --- Key screen ------------------------------------------------------------------- */
+
+.gate {
+  max-width: 34rem;
+  margin: 12vh auto 4rem;
+  padding: 0 1.5rem;
+}
+
+.gate-title {
+  font-family: var(--text);
+  font-size: var(--step-3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.gate-lede {
+  font-family: var(--text);
+  font-size: var(--step-1);
+  line-height: 1.45;
+  color: var(--graphite);
+  margin: 0.5rem 0 2rem;
+}
+
+.gate-notice {
+  background: var(--correction-soft);
+  border-left: 3px solid var(--correction);
+  padding: 0.6rem 0.9rem;
+}
+
+.gate-form {
+  display: grid;
+  gap: 0.5rem;
+  background: var(--sheet);
+  padding: 1.5rem;
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--sheet-shadow);
+}
+
+.gate-form label {
+  font-weight: 700;
+}
+
+.gate-form input {
+  font: inherit;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--table-edge);
+  border-radius: var(--radius-control);
+}
+
+.gate-form .primary {
+  justify-self: start;
+  margin-top: 0.5rem;
+}
+
+/* --- Layout ------------------------------------------------------------------------ */
+
+.layout {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+
+.topbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1.5rem;
+  border-bottom: 1px solid var(--table-edge);
+}
+
+.brand {
+  margin: 0;
+  font-family: var(--text);
+  font-size: var(--step-1);
+  font-weight: 600;
+}
+
+.history {
+  padding: 1.5rem 1rem 1.5rem 1.5rem;
+  border-right: 1px solid var(--table-edge);
+}
+
+.history-new {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px dashed var(--graphite);
+  border-radius: var(--radius-control);
+  padding: 0.55rem 0.8rem;
+  font-weight: 700;
+}
+
+.history-new.current {
+  border-style: solid;
+  border-color: var(--proof);
+  color: var(--proof);
+}
+
+.history-title {
+  font-size: var(--step-0);
+  margin: 1.75rem 0 0.5rem;
+  color: var(--graphite);
+}
+
+.history ol {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.history a {
+  display: grid;
+  padding: 0.45rem 0.6rem;
+  margin: 0 -0.6rem;
+  border-radius: var(--radius-control);
+  color: inherit;
+  text-decoration: none;
+}
+
+.history a:hover {
+  background: rgb(255 255 255 / 55%);
+}
+
+.history a[aria-current="page"] {
+  background: var(--sheet);
+  box-shadow: inset 3px 0 0 var(--proof);
+}
+
+.history-count {
+  font-weight: 700;
+}
+
+.history-meta {
+  font-size: var(--step--1);
+  color: var(--graphite);
+}
+
+.work {
+  padding: 2rem clamp(1rem, 4vw, 3rem) 4rem;
+  outline: none;
+}
+
+.work > * {
+  max-width: 48rem;
+}
+
+/* --- Upload ------------------------------------------------------------------------ */
+
+.uploader {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.uploader h2,
+.batch-head h2 {
+  font-family: var(--text);
+  font-size: var(--step-2);
+  font-weight: 600;
+}
+
+.dropzone {
+  background: var(--sheet);
+  border: 2px dashed var(--table-edge);
+  border-radius: var(--radius-sheet);
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+}
+
+.dropzone p {
+  margin: 0.25rem 0;
+}
+
+.dropzone-active {
+  border-color: var(--proof);
+  background: var(--proof-soft);
+}
+
+.selection {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.selection li {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 0 1rem;
+  align-items: baseline;
+  padding: 0.5rem 0.75rem;
+  background: var(--sheet);
+  border-radius: var(--radius-sheet);
+}
+
+.selection li.has-problem {
+  box-shadow: inset 3px 0 0 var(--correction);
+}
+
+.selection .error {
+  grid-column: 1 / -1;
+  margin: 0.2rem 0 0;
+  font-size: var(--step--1);
+}
+
+.selection-name {
+  overflow-wrap: anywhere;
+}
+
+.selection-size {
+  color: var(--graphite);
+  font-size: var(--step--1);
+}
+
+.parsers {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.parsers legend {
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+
+.parsers label {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+
+.parsers .unavailable {
+  color: var(--graphite);
+}
+
+.parser-choice {
+  display: grid;
+}
+
+.data-notice {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--correction);
+  background: var(--sheet);
+  font-size: var(--step--1);
+  max-width: 70ch;
+}
+
+.uploader > .primary {
+  justify-self: start;
+}
+
+/* --- Batch and reader -------------------------------------------------------------- */
+
+.batch {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.batch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 1rem;
+}
+
+.batch-meta {
+  margin: 0.25rem 0 0;
+  color: var(--graphite);
+}
+
+.live-mode {
+  font-size: var(--step--1);
+}
+
+.documents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.documents button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: center;
+  text-align: left;
+  background: rgb(255 255 255 / 55%);
+  border: 0;
+  padding: 0.55rem 0.8rem;
+}
+
+.documents button[aria-current="true"] {
+  background: var(--sheet);
+  box-shadow: inset 3px 0 0 var(--proof);
+}
+
+.documents-name {
+  overflow-wrap: anywhere;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--graphite);
+}
+
+.status-parsing .status-dot,
+.status-summarizing .status-dot {
+  background: var(--proof);
+  animation: working 1.6s ease-in-out infinite;
+}
+
+.status-completed .status-dot {
+  background: var(--done);
+}
+
+.status-failed .status-dot,
+.status-cancelled .status-dot {
+  background: var(--correction);
+}
+
+@keyframes working {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-dot {
+    animation: none !important;
+  }
+}
+
+.reader {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.reader-head h3 {
+  font-size: var(--step-1);
+  overflow-wrap: anywhere;
+}
+
+.reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.35rem 0 0;
+  color: var(--graphite);
+  font-size: var(--step--1);
+}
+
+.reader-error {
+  background: var(--correction-soft);
+  padding: 0.6rem 0.9rem;
+  margin: 0;
+}
+
+.summary {
+  background: var(--sheet);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--sheet-shadow);
+  padding: 1.25rem 1.5rem;
+}
+
+.summary h4 {
+  margin: 0 0 0.5rem;
+  font-size: var(--step-0);
+  color: var(--graphite);
+}
+
+.warnings {
+  margin: 0;
+  padding-left: 1.2rem;
+  color: var(--correction);
+  font-size: var(--step--1);
+}
+
+/* The page strip: one mark per page. */
+.page-strip ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.page-strip button {
+  display: block;
+  width: 0.55rem;
+  height: 1.6rem;
+  padding: 0;
+  border: 1px solid var(--table-edge);
+  border-radius: 1px;
+  background: var(--sheet);
+}
+
+.page-strip ol[data-dense] {
+  gap: 2px;
+}
+
+.page-strip ol[data-dense] button {
+  width: 0.32rem;
+}
+
+.page-strip button:hover {
+  border-color: var(--proof);
+}
+
+.page-strip button.flagged {
+  border-bottom: 3px solid var(--correction);
+}
+
+.page-strip button[aria-current="page"] {
+  background: var(--proof);
+  border-color: var(--proof);
+}
+
+.page-strip-position {
+  margin: 0.4rem 0 0;
+  font-size: var(--step--1);
+  color: var(--graphite);
+}
+
+.sheet {
+  background: var(--sheet);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--sheet-shadow);
+  padding: 2rem clamp(1.25rem, 4vw, 3rem) 2.5rem;
+  min-height: 18rem;
+}
+
+.sheet-number {
+  margin: 0 0 1rem;
+  font-size: var(--step--1);
+  color: var(--graphite);
+}
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+}
+
+/* Document content reads as text on paper. */
+.markdown,
+.page-text {
+  font-family: var(--text);
+  font-size: 1.06rem;
+  line-height: 1.62;
+  max-width: 68ch;
+}
+
+/* PyPDF text keeps the PDF's own line breaks; a reading measure would wrap each line a
+   second time, so it uses the sheet's width and a slightly smaller size instead. */
+.page-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  max-width: none;
+  font-size: 0.98rem;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  font-family: var(--text);
+  font-weight: 650;
+  margin: 1.4em 0 0.5em;
+}
+
+.markdown h1 {
+  font-size: var(--step-2);
+}
+
+.markdown h2 {
+  font-size: var(--step-1);
+}
+
+.markdown h3,
+.markdown h4 {
+  font-size: var(--step-0);
+}
+
+.markdown a {
+  color: var(--proof);
+}
+
+.markdown .md-dead-link {
+  text-decoration: underline dotted;
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-family: var(--ui);
+  font-size: var(--step--1);
+  display: block;
+  overflow-x: auto;
+}
+
+.markdown th,
+.markdown td {
+  border: 1px solid var(--table-edge);
+  padding: 0.35rem 0.6rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown pre {
+  overflow-x: auto;
+  background: var(--table);
+  padding: 0.75rem;
+  font-size: var(--step--1);
+}
+
+.markdown blockquote {
+  margin: 1em 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--table-edge);
+  color: var(--graphite);
+}
+
+/* --- Small screens ----------------------------------------------------------------- */
+
+@media (max-width: 52rem) {
+  .layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .history {
+    border-right: 0;
+    border-bottom: 1px solid var(--table-edge);
+    padding: 1rem 1.5rem;
+  }
+
+  .history ol {
+    display: flex;
+    gap: 0.5rem;
+    overflow-x: auto;
+    margin: 0;
+  }
+
+  .history li {
+    flex: 0 0 auto;
+  }
+
+  .history a {
+    margin: 0;
+  }
+
+  .batch-head {
+    flex-direction: column;
+  }
+}

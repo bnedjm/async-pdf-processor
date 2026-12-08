@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Header, Query, Response
+from fastapi.responses import JSONResponse
 
 from app.api.deps import PrincipalDep, ServicesDep
+from app.api.routes.documents import etag_matches
 from app.domain.enums import batch_status
 from app.domain.errors import BatchNotFound, MalformedRequest
 from app.domain.ids import is_uuid
@@ -76,14 +79,31 @@ def batch_out(
     )
 
 
+def batch_etag(body: BatchOut) -> str:
+    """Changes whenever any document changes (or the batch's event history moves)."""
+    parts = [body.batch_id, body.last_event_id or ""]
+    parts += [f"{d.id}:{d.status}:{d.updated_at.isoformat()}" for d in body.documents]
+    return f'W/"{hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]}"'
+
+
 @router.get("/batches/{batch_id}", response_model=BatchOut)
-async def get_batch(batch_id: str, services: ServicesDep, principal: PrincipalDep) -> BatchOut:
+async def get_batch(
+    batch_id: str,
+    services: ServicesDep,
+    principal: PrincipalDep,
+    if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
+) -> Response:
     # Read the event id before the state: an event landing in between is then replayed
     # after this snapshot (harmless) instead of being skipped by a client that resumes
     # from last_event_id.
     last_event_id = await services.repo.last_event_id(batch_id) if is_uuid(batch_id) else None
     batch, docs = await _load_owned(services, principal.id, batch_id)
-    return batch_out(batch, docs, last_event_id)
+    body = batch_out(batch, docs, last_event_id)
+    # Polling fallback when SSE isn't available (ADR-0008): 304 while nothing changed.
+    etag = batch_etag(body)
+    if etag_matches(if_none_match, etag):
+        return Response(status_code=304, headers={"ETag": etag})
+    return JSONResponse(body.model_dump(mode="json"), headers={"ETag": etag})
 
 
 @router.delete("/batches/{batch_id}", status_code=204, response_class=Response)

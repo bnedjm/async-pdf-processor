@@ -43,7 +43,7 @@
 | Risk | Control |
 |---|---|
 | **LLM01 Prompt injection** | Document text is wrapped as data in a system instruction that says to ignore instructions inside it. The model has no tools, functions or network access, and its output is never executed. **Remaining risk:** a malicious PDF can still steer *its own* summary. That's acceptable because the summary is only shown to the uploader. |
-| **LLM02 Insecure output handling** | The UI renders Markdown with `react-markdown` **without** `rehype-raw`, so no raw HTML. Links are limited to `http`, `https` and `mailto`, with `rel="noopener noreferrer nofollow"` and `target=_blank`. Images in Markdown are shown as links, never fetched automatically, so nothing can call home. The edge sends a strict CSP. |
+| **LLM02 Insecure output handling** | The UI renders Markdown with `react-markdown` **without** `rehype-raw`, so no raw HTML. Links are limited to `http`, `https` and `mailto`, with `rel="noopener noreferrer nofollow"` and `target=_blank`. Images in Markdown are shown as links, never fetched automatically, so nothing can call home. The edge sends a strict CSP. **As implemented (M8):** `skipHtml` and no `rehype-raw`; every link and image URL goes through `safeUrl` (absolute `http`/`https`/`mailto` only, anything else becomes plain text); PyPDF text is shown in a `<pre>`, never parsed; ESLint forbids `dangerouslySetInnerHTML`. 16 XSS fixtures (script, event handlers, `javascript:`/`data:`/`vbscript:` links in every Markdown form, tracking images, forms) run in the frontend tests. The API key is kept in `sessionStorage` only (forgotten when the tab closes). |
 | **LLM04 Model denial of service** | Token buckets, `MAX_PAGES`, per-lane deadlines. |
 | **LLM06 Sensitive information disclosure** | Data-handling policy and the data notice; no cross-user context (each call contains one document only). |
 
@@ -68,7 +68,8 @@
 
 ### Edge headers
 
-- `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`
+- `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`. Since M8 without `'unsafe-inline'`: the UI build has no inline scripts or styles, fonts are self-hosted, and nothing loads from another origin. The Playwright smoke test fails on any console error, so a CSP violation breaks CI.
+- `X-Frame-Options: DENY`; `Cache-Control: no-cache` on the HTML shell and a one-year `immutable` cache on hashed `/assets/`.
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: no-referrer`
 - `Permissions-Policy: ()`

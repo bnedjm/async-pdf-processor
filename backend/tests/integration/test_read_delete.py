@@ -242,3 +242,41 @@ async def test_parsers_endpoint_notices(
     async with running_app(make_settings, gemini_api_key="k", gemini_billing="paid") as (_a, c):
         paid = (await c.get("/api/v1/parsers")).json()
     assert "not used to improve" in paid["llm"]["data_notice"]
+
+
+async def test_batch_etag_for_polling(
+    redis_client: Redis, make_settings: Callable[..., Settings], key_prefix: str
+) -> None:
+    async with running_app(make_settings) as (_app, client):
+        batch_id = (await _upload(client))["batch_id"]
+        first = await client.get(f"/api/v1/batches/{batch_id}")
+        etag = first.headers["etag"]
+        assert etag.startswith('W/"')
+        unchanged = await client.get(f"/api/v1/batches/{batch_id}", headers={"If-None-Match": etag})
+        assert unchanged.status_code == 304
+        assert unchanged.content == b""
+        # A document changes: the ETag changes.
+        doc_id = first.json()["documents"][0]["id"]
+        await redis_client.hset(
+            f"{key_prefix}doc:{doc_id}",
+            mapping={"status": "parsing", "updated_at": "2026-12-08T23:00:00.000Z"},
+        )
+        changed = await client.get(f"/api/v1/batches/{batch_id}", headers={"If-None-Match": etag})
+        assert changed.status_code == 200
+        assert changed.headers["etag"] != etag
+
+
+async def test_parsers_exposes_upload_limits(
+    redis_client: Redis, make_settings: Callable[..., Settings]
+) -> None:
+    async with running_app(make_settings, max_file_size_mb=7, max_files_per_request=3) as (
+        _a,
+        client,
+    ):
+        limits = (await client.get("/api/v1/parsers")).json()["limits"]
+    assert limits == {
+        "max_file_bytes": 7 * 1024 * 1024,
+        "max_files": 3,
+        "max_request_bytes": 100 * 1024 * 1024,
+        "max_pages": 300,
+    }

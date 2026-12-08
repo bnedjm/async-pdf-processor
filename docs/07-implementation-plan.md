@@ -277,7 +277,24 @@
 - The dashboard loads in the profile.
 - The demo script is green in CI end to end.
 
-## M8 — Frontend
+## M8 — Frontend ✅ (PR, 2026-12-08)
+
+> **Implementation notes:**
+> - **Exit criteria:**
+>   - `tsc` (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), ESLint (`strictTypeChecked` + React hooks, `dangerouslySetInnerHTML` forbidden) and Vitest are green: 55 tests, including 16 XSS fixtures plus `safeUrl` cases, the SSE parser, resume with `Last-Event-ID`, fallback to ETag polling, and live component updates.
+>   - The Playwright smoke test (upload → completed → read pages → reload keeps key and batch, no console errors) runs in the CI e2e job against the Compose edge. It also checks the edge's CSP and cache headers.
+> - **Design:** a "light table" — a cool work surface with documents as white sheets, a sans for the interface and a serif for document content (both self-hosted), and one distinctive element, the **page strip**: one mark per page, used to navigate (keyboard: one tab stop, arrow keys, Home/End, PageUp/PageDown), with pages that have warnings marked.
+> - **Backend additions:**
+>   - `GET /parsers` returns `limits`, so the UI checks selections against the server's real limits.
+>   - `GET /batches/{id}` has `ETag` and `304`, for the polling fallback.
+> - **Live updates:** SSE over `fetch` (`EventSource` can't send `Authorization`). On a drop it reconnects with `Last-Event-ID` and the server's `retry` (exponential backoff, max 30 s). It switches to ETag polling on `503 sse_capacity` or after 3 failed connections. Document events carry only changed fields, so at `summarizing`/`completed`/`failed` the UI fetches the full document.
+> - **Serving:** the edge image builds the frontend (multi-stage, `infra/nginx/Dockerfile`). Its build context is filtered by `Dockerfile.dockerignore`, so `secrets/` never reaches the Docker daemon. The CSP no longer needs `'unsafe-inline'`. Hashed assets are cached for a year; the HTML shell is revalidated.
+> - **Found during the build:**
+>   - React's hook rules flagged state resets in effects; the components are now keyed by batch and document id instead.
+>   - Screenshots showed three problems: the history didn't refresh when a batch finished; plain text was wrapped twice; the parser labels repeated themselves.
+>   - The tests showed that a one-file batch repeated the filename in two headings.
+> - **Not included:** LaTeX is shown as text (a math renderer would need more CSS and fonts; revisit if users ask). There's no upload progress bar (fetch has no upload progress; uploads are ≤ 100 MB on a local edge).
+
 
 **Deliverables:**
 
