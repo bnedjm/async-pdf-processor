@@ -294,29 +294,50 @@ jobs:
         continue-on-error: true
         run: |
           #!/usr/bin/env bash
-          # Temporary (M9): do MULTI/EXEC and Lua effects survive a Redis 7.4 restart, per ACL shape?
+          # Temporary (M9): bisect AOF transaction loss across a restart: ACL shape x workload.
           set -uo pipefail
           image=redis:7.4.12-alpine
-          for variant in default_off default_password; do
-            d=$(mktemp -d); chmod 777 "$d"
-            if [ "$variant" = default_off ]; then
-              echo "user default off" > "$d/users.acl"
-            else
-              echo "user default on #$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1) ~* &* +@all" > "$d/users.acl"
-            fi
-            echo "user app on >secret ~* &* +@all -@admin -@dangerous +time" >> "$d/users.acl"
-            printf 'dir /data\nappendonly yes\nappendfsync always\naclfile /data/users.acl\n' > "$d/r.conf"
-            run() { docker run -d --name diag -v "$d:/data" "$image" redis-server /data/r.conf >/dev/null; sleep 2; }
-            cli() { docker exec diag redis-cli --user app --pass secret --no-auth-warning "$@"; }
-            run
-            cli set plain 1 >/dev/null
-            printf 'MULTI\nSET in_tx 1\nEXEC\n' | docker exec -i diag redis-cli --user app --pass secret --no-auth-warning >/dev/null
-            cli eval "redis.call('set','from_lua','1')" 0 >/dev/null
-            docker stop diag >/dev/null; docker rm diag >/dev/null
-            run
-            echo "$variant: plain=$(cli exists plain) in_tx=$(cli exists in_tx) from_lua=$(cli exists from_lua) noperm_lines=$(docker logs diag 2>&1 | grep -c NOPERM)"
-            docker rm -f diag >/dev/null
+          rules=$(python3 -c "import yaml; print(yaml.safe_load(open('docker-compose.yml'))['services']['redis']['environment']['REDIS_ACL_API_RULES'])")
+          echo "real api rules: $rules"
+          w_tx='MULTI
+          SET k 1
+          EXEC'
+          w_lua="EVAL \"local t = redis.call('TIME'); redis.call('HSET', KEYS[1], 'ts', t[1]); redis.call('PEXPIRE', KEYS[1], 600000); redis.call('XADD', KEYS[2], 'MAXLEN', '~', '100', '*', 'f', 'v'); return 1\" 2 k s"
+          w_stream='XGROUP CREATE st g $ MKSTREAM
+          XADD st * f v
+          MULTI
+          XADD st * f v2
+          SET k 1
+          EXEC
+          XREADGROUP GROUP g c1 COUNT 1 STREAMS st >
+          XACK st g 0-1'
+          for acl in real default_allperms app_allperms; do
+            for w in tx lua stream; do
+              d=$(mktemp -d); mkdir -p "$d/data" "$d/acl"; chmod -R 777 "$d"
+              case $acl in
+                real) printf 'user default off\nuser healthcheck on nopass -@all +ping\nuser api on >pw %s\n' "$rules" > "$d/acl/users.acl" ;;
+                default_allperms) printf 'user default on #%s ~* &* +@all\nuser api on >pw %s\n' "$(head -c 32 /dev/urandom | sha256sum | cut -d" " -f1)" "$rules" > "$d/acl/users.acl" ;;
+                app_allperms) printf 'user default off\nuser api on >pw ~* &* +@all\n' > "$d/acl/users.acl" ;;
+              esac
+              start() { docker run -d --name diag -v "$d/data:/data" -v "$d/acl:/tmp/redis" -v "$PWD/infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro" "$image" redis-server /usr/local/etc/redis/redis.conf >/dev/null; sleep 1.5; }
+              cli() { docker exec -i diag redis-cli --user api --pass pw --no-auth-warning "$@"; }
+              start
+              case $w in
+                tx) printf '%s\n' "$w_tx" | cli >/dev/null ;;
+                lua) eval "cli $w_lua" >/dev/null ;;
+                stream) printf '%s\n' "$w_stream" | cli > /tmp/out.txt; grep -i err /tmp/out.txt ;;
+              esac
+              sleep 1.2
+              before=$(cli dbsize)
+              docker stop diag >/dev/null; docker rm diag >/dev/null
+              start
+              after=$(cli dbsize)
+              echo "acl=$acl workload=$w keys_before=$before keys_after=$after noperm=$(docker logs diag 2>&1 | grep -c NOPERM)"
+              docker logs diag 2>&1 | grep -m1 NOPERM | cut -c1-300
+              docker rm -f diag >/dev/null
+            done
           done
+          echo "--- AOF commands (first 40 command names) from the last case"
       - name: "diagnose (temporary): does a plain Redis restart keep a completed document?"
         continue-on-error: true
         run: |
@@ -327,6 +348,7 @@ jobs:
           docker compose restart redis; sleep 5; docker compose restart api worker; python3 scripts/compose_wait.py --timeout 120
           echo "after restart: $(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/documents/$doc")"
           docker compose logs redis | grep -c NOPERM || true
+          docker compose logs redis | grep -v CRITICAL | tail -40
       - name: Redis backup and restore rehearsal (docs/runbooks/redis-backup-restore.md)
         run: |
           set -euxo pipefail
