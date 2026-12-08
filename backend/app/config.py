@@ -42,8 +42,8 @@ class GeminiBackend(StrEnum):
     VERTEX = "vertex"
 
 
-# Flipped by M6 when the parse_gemini lane gets its handler.
-GEMINI_PARSE_LANE_IMPLEMENTED = False
+# The parse_gemini lane has a handler since M6; kept as a switch for disabling it.
+GEMINI_PARSE_LANE_IMPLEMENTED = True
 
 
 class GeminiBilling(StrEnum):
@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     gemini_pages_per_chunk: int = Field(default=10, ge=1)
     gemini_max_inline_bytes: int = Field(default=15_000_000, ge=1)
     gemini_chunk_concurrency: int = Field(default=2, ge=1)
+    gemini_output_tokens_per_page: int = Field(default=2048, ge=256)
     gemini_timeout_seconds: int = Field(default=120, ge=1)
     llm_max_retries: int = Field(default=4, ge=0)
     cb_failure_threshold: int = Field(default=5, ge=1)

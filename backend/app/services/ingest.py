@@ -107,7 +107,7 @@ class IngestService:
     def check_parser(self, parser: ParserType) -> None:
         if parser is ParserType.GEMINI and not self.settings.gemini_parser_available:
             reason = (
-                "the Gemini parse lane is not implemented yet (milestone M6)"
+                "the Gemini parse lane is disabled"
                 if self.settings.llm_configured
                 else "no LLM backend is configured"
             )

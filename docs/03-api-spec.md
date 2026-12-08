@@ -293,8 +293,8 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
 }
 ```
 
-- `parsers[].available` / `reason`: the Gemini parser needs an LLM backend **and** the `parse_gemini` lane (M6). Until M6 it reports `"reason": "Gemini parse lane not implemented yet (M6)"`, and uploads with `parser=gemini` get `422 parser_unavailable`, so documents never wait in a lane no worker consumes.
-- `llm.available`: an LLM backend is configured (summaries use it from M5).
+- `parsers[].available` / `reason`: the Gemini parser needs an LLM backend (and the `parse_gemini` lane switched on, which it is since M6). Without one, uploads with `parser=gemini` get `422 parser_unavailable`, so documents never wait in a lane no worker consumes.
+- `llm.available`: an LLM backend is configured (summaries and the Gemini parser use it).
 - `llm.circuit`: `closed`, `open` (summaries wait) or `half_open` (one probe request in flight).
 
 ## Admin endpoints

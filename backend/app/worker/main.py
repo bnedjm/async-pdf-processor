@@ -24,6 +24,8 @@ from app.llm.client import GeminiClient, build_gemini_client
 from app.llm.quota import LlmQuota
 from app.observability.logging import configure_logging
 from app.observability.metrics import WORKER_UP
+from app.parsers.base import Parser
+from app.parsers.gemini_parser import GeminiParser
 from app.parsers.pypdf_parser import PyPdfParser
 from app.parsers.sandbox import Sandbox
 from app.pipeline.store import PipelineStore
@@ -104,34 +106,38 @@ class Worker:
             Lane.SUMMARIZE: self.settings.lane_deadline_summarize,
         }[lane]
 
+    def _sandbox(self) -> Sandbox:
+        if self.sandbox is None:
+            s = self.settings
+            self.sandbox = Sandbox(
+                workers=s.sandbox_workers,
+                max_tasks=s.sandbox_max_tasks,
+                timeout_seconds=s.sandbox_timeout_seconds,
+                memory_mb=s.sandbox_memory_mb,
+            )
+        return self.sandbox
+
     def _handler(self, lane: Lane) -> LaneHandler | None:
         s = self.settings
         if lane is Lane.PARSE_PYPDF:
-            if self.sandbox is None:
-                self.sandbox = Sandbox(
-                    workers=s.sandbox_workers,
-                    max_tasks=s.sandbox_max_tasks,
-                    timeout_seconds=s.sandbox_timeout_seconds,
-                    memory_mb=s.sandbox_memory_mb,
-                )
-            return ParseHandler(
-                lane,
-                PyPdfParser(self.sandbox, s.max_pages),
-                self.store,
-                self.storage,
-                s.max_result_bytes,
-            )
-        if lane is Lane.SUMMARIZE:
+            parser: Parser = PyPdfParser(self._sandbox(), s.max_pages)
+        elif lane is Lane.PARSE_GEMINI:
+            if self.llm is None:
+                return None  # no LLM: the API refuses parser=gemini, so nothing arrives
+            parser = GeminiParser(self._sandbox(), self.llm, s)
+        elif lane is Lane.SUMMARIZE:
             if self.llm is None:
                 return UnavailableSummarizer(self.store)
             return GeminiSummarizer(self.store, self.repo, self.llm, s)
-        return None  # parse_gemini arrives in M6: its jobs wait in the stream until then
+        else:  # pragma: no cover - exhaustive
+            return None
+        return ParseHandler(lane, parser, self.store, self.storage, s.max_result_bytes)
 
     def build_runners(self) -> None:
         for lane in self.settings.worker_lanes:
             handler = self._handler(lane)
             if handler is None:
-                logger.warning("lane not implemented yet; not consuming", extra={"lane": lane})
+                logger.warning("lane needs an LLM backend; not consuming", extra={"lane": lane})
                 continue
             self.runners.append(
                 LaneRunner(

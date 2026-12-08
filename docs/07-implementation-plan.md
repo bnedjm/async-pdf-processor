@@ -199,7 +199,25 @@
   - `SAFETY` → `llm_blocked`.
 - **Live smoke test passes** with a real key: run by you locally or by CI nightly.
 
-## M6 — Gemini parse lane
+## M6 — Gemini parse lane ✅ (PR, 2026-12-08)
+
+> **Implementation notes:**
+> - **Exit criteria (fake model, real sandbox and Redis, `tests/integration/test_gemini_parser.py`):** the fake reads each PDF chunk it receives (pypdf), so numbering is checked end to end.
+>   - 25 pages → chunks 1–10, 11–20, 21–25, mapped back to document positions.
+>   - A wrong page count → one retry, then per-page calls.
+>   - Wrong numbering → the retry succeeds.
+>   - `MAX_TOKENS` → the chunk is split until it fits.
+>   - An oversized chunk → halved by bytes; a single oversized page → `page_too_large`.
+>   - Every page blocked → `llm_blocked`; some blocked → `page_blocked` / `page_recitation` warnings.
+>   - Upload → lane → `summarizing` with Markdown pages, through the real `ParseHandler`.
+> - **Live smoke test:** `test_real_markdown_parse_of_a_public_sample` (marker `live`) parses the 4-page sample. **Run it on the product owner's machine before merging** (this sandbox can't reach Google).
+> - **Changed from the plan:**
+>   - Per-page fallback calls ask for plain Markdown instead of JSON, so truncated pages stay usable.
+>   - A chunk rejected with `400` also falls back to per-page calls.
+>   - `parser_version` carries model and prompt version (`gemini/<model>/parse/v1`), because the document's `model`/`prompt_version` fields belong to the summary.
+> - **Refactor:** PyPDF's validation moved into `open_reader`, shared with the Gemini splitter.
+> - **New setting:** `GEMINI_OUTPUT_TOKENS_PER_PAGE` (2048). `GEMINI_PARSE_LANE_IMPLEMENTED` is now `True`; it is kept as a switch.
+
 
 **Deliverables:**
 

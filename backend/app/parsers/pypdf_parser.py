@@ -17,8 +17,9 @@ def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
 
 
-def extract_text_pages(pdf: bytes, max_pages: int) -> dict[str, Any]:
-    """Runs inside a sandbox child: bytes in, plain data out (picklable)."""
+def open_reader(pdf: bytes, max_pages: int) -> Any:
+    """Open and validate an untrusted PDF (sandbox only). Raises ParseFailure with
+    encrypted_pdf / invalid_pdf / too_many_pages. Shared by every parser."""
     import pypdf
     from pypdf.errors import FileNotDecryptedError, PdfReadError, PdfStreamError
 
@@ -43,7 +44,12 @@ def extract_text_pages(pdf: bytes, max_pages: int) -> dict[str, Any]:
         raise ParseFailure("invalid_pdf", "the PDF has no pages")
     if page_count > max_pages:
         raise ParseFailure("too_many_pages", f"{page_count} pages; the limit is {max_pages}")
+    return reader
 
+
+def extract_text_pages(pdf: bytes, max_pages: int) -> dict[str, Any]:
+    """Runs inside a sandbox child: bytes in, plain data out (picklable)."""
+    reader = open_reader(pdf, max_pages)
     pages: list[str] = []
     failed: list[int] = []
     empty: list[int] = []

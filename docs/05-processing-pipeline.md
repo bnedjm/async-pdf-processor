@@ -192,6 +192,24 @@ See [ADR-0003](adr/0003-gemini-chunked-structured-parsing.md).
 4. **Validate:** the JSON must parse, the number of pages must equal the chunk size, and the page numbers must be exactly `1..n`. Otherwise retry the chunk once, then fall back to one call per page. Finally, shift page numbers to their position in the whole document.
 5. **Output:** `content_format=markdown`, `model` and `prompt_version` recorded.
 
+**As implemented (M6):**
+
+- **Code:**
+  - `app/parsers/gemini_parser.py` (`GeminiParser`) plugs into the same `ParseHandler` as PyPDF, so storage, checksum, `MAX_RESULT_BYTES` and the fenced commit are shared.
+  - Splitting (`app/parsers/pdf_split.py`: `plan_chunks`, `split_pdf`) runs in the sandbox and reuses PyPDF's validation (`open_reader`), so `encrypted_pdf`, `invalid_pdf` and `too_many_pages` behave identically in both lanes.
+- **Prompt:** `prompts/parse_v1.md` (version `parse/v1`): faithful transcription, GFM tables, LaTeX math, `[Figure: …]` lines, no running headers or footers, untrusted-content instruction.
+- **Recorded:** `parser_version = gemini/<model>/parse/v1`. The document's `model` and `prompt_version` fields stay those of the summary.
+- **Call settings:**
+  - Chunk calls: structured output (`response_json_schema`), `max_output_tokens` = pages × `GEMINI_OUTPUT_TOKENS_PER_PAGE` + 1024 (capped at 65,536).
+  - Estimated input: pages × `GEMINI_TOKENS_PER_PDF_PAGE` + 600.
+- **Per-page fallback:** asks for **plain Markdown, not JSON**. The page number is already known, and a truncated plain answer is still usable (`page_truncated`), whereas truncated JSON is not. A surrounding code fence is unwrapped.
+- **Fallback outcomes:**
+  - A chunk rejected with `400` falls back to per-page calls.
+  - A page rejected with `400` stays empty, with `page_failed:[n]`.
+  - Pages that come back empty get `pages_without_text:[n]`, as in PyPDF.
+- **Every page blocked** → the document fails with `llm_blocked`. Some blocked → the document completes with those pages empty and the warnings listed above.
+- **Cost:** a 117-page document needs 12 chunk calls (more if fallbacks happen), plus its summary call. All of them go through the shared RPM, TPM and RPD quota and the circuit breaker, and the lane pauses while the circuit is open.
+
 ## 8. LLM platform
 
 ### 8.1 Client
