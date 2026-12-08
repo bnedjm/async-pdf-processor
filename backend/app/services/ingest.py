@@ -105,10 +105,13 @@ class IngestService:
 
     # --- validation --------------------------------------------------------------------
     def check_parser(self, parser: ParserType) -> None:
-        if parser is ParserType.GEMINI and not self.settings.llm_configured:
-            raise ParserUnavailable(
-                "The Gemini parser is not available: no LLM backend is configured."
+        if parser is ParserType.GEMINI and not self.settings.gemini_parser_available:
+            reason = (
+                "the Gemini parse lane is not implemented yet (milestone M6)"
+                if self.settings.llm_configured
+                else "no LLM backend is configured"
             )
+            raise ParserUnavailable(f"The Gemini parser is not available: {reason}.")
 
     async def validate(self, files: list[IncomingFile]) -> list[ValidatedFile]:
         if not files:

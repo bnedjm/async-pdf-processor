@@ -64,3 +64,19 @@ class Keys:
 
     def api_rate(self, principal: str) -> str:
         return self._k("rl", "api", principal)
+
+    # LLM provider (docs/05 §8): shared quota and circuit breaker, per provider
+    def llm_rpm(self, provider: str) -> str:
+        return self._k("rl", provider, "rpm")
+
+    def llm_tpm(self, provider: str) -> str:
+        return self._k("rl", provider, "tpm")
+
+    def llm_rpd(self, provider: str, pacific_date: str) -> str:
+        return self._k("rl", provider, "rpd", pacific_date)
+
+    def circuit(self, provider: str) -> str:
+        return self._k("cb", provider)
+
+    def circuit_probe(self, provider: str) -> str:
+        return self._k("cb", provider, "probe")

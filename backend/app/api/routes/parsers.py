@@ -49,17 +49,23 @@ async def parsers(services: ServicesDep, _principal: PrincipalDep) -> ParsersOut
             ),
             ParserInfo(
                 id=ParserType.GEMINI,
-                label="Gemini 3.1 Flash-Lite (markdown)",
+                label=f"Gemini {settings.gemini_model} (markdown)",
                 output=ContentFormat.MARKDOWN,
-                available=llm,
-                reason=None if llm else "no LLM backend configured",
+                available=settings.gemini_parser_available,
+                reason=None
+                if settings.gemini_parser_available
+                else (
+                    "Gemini parse lane not implemented yet (M6)"
+                    if llm
+                    else "no LLM backend configured"
+                ),
             ),
         ],
         llm=LlmInfo(
             backend=settings.gemini_backend.value,
             model=settings.gemini_model,
             available=llm,
-            circuit="closed",  # circuit breaker arrives in M5
+            circuit=await services.circuit_state() if llm else "closed",
             data_notice=data_notice(settings),
         ),
     )

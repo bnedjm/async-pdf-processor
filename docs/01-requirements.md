@@ -44,7 +44,7 @@ Build an **asynchronous document processing application**:
 | FR-1 | An authenticated client uploads 1..N PDFs in one request with a parser choice (`pypdf` \| `gemini`). |
 | FR-2 | The upload returns `202 Accepted` with a batch id and one document id per file. Processing is asynchronous. |
 | FR-3 | Each document is parsed page by page into `{page_number, content}`: Markdown for Gemini, plain text for PyPDF. |
-| FR-4 | Each document gets exactly one summary from `gemini-3.1-flash-lite`, whichever parser was used. |
+| FR-4 | Each document gets exactly one summary from `gemini-3.1-flash-lite`, whichever parser was used. **Superseded 2026-12-08:** the default model is now `gemini-3.5-flash-lite` ([ADR-0012](adr/0012-default-model-gemini-3-5-flash-lite.md)); the model is configurable (`GEMINI_MODEL`). |
 | FR-5 | Parsed pages and summaries are stored in Redis for a configured retention period. |
 | FR-6 | Clients can read status and results per document (pages paginated) and per batch, list their own batches, and download a document's combined Markdown. |
 | FR-7 | Clients get live updates over Server-Sent Events and can resume after a disconnect (`Last-Event-ID`). Polling stays supported. |

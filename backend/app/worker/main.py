@@ -19,6 +19,9 @@ from app.infra.redis.client import create_redis, key
 from app.infra.redis.scripts import ScriptRegistry
 from app.infra.redis.streams import ensure_groups
 from app.infra.storage.factory import create_storage
+from app.llm.circuit import CircuitBreaker
+from app.llm.client import GeminiClient, build_gemini_client
+from app.llm.quota import LlmQuota
 from app.observability.logging import configure_logging
 from app.observability.metrics import WORKER_UP
 from app.parsers.pypdf_parser import PyPdfParser
@@ -30,10 +33,12 @@ from app.worker.handlers import LaneHandler, ParseHandler, UnavailableSummarizer
 from app.worker.liveness import LIVENESS_TTL_SECONDS
 from app.worker.maintenance import Maintenance
 from app.worker.runner import LaneRunner
+from app.worker.summarizer import GeminiSummarizer
 
 logger = logging.getLogger(__name__)
 
 STARTUP_RETRY_SECONDS = 2.0
+LLM_LANES = frozenset({Lane.SUMMARIZE, Lane.PARSE_GEMINI})
 
 
 def consumer_name() -> str:
@@ -61,6 +66,29 @@ class Worker:
         )
         self._stop = asyncio.Event()
         self.ready = False
+        self.circuit = CircuitBreaker(
+            self.scripts,
+            self.store.keys,
+            failure_threshold=settings.cb_failure_threshold,
+            open_seconds=settings.cb_open_seconds,
+            probe_ttl_seconds=settings.gemini_timeout_seconds + 30,
+            caller=self.consumer,
+        )
+        self.llm: GeminiClient | None = None
+        if settings.llm_configured:
+            quota = LlmQuota(
+                self.scripts,
+                self.store.keys,
+                rpm=settings.gemini_rpm,
+                tpm=settings.gemini_tpm,
+                rpd=settings.gemini_rpd,
+            )
+            self.llm = build_gemini_client(settings, quota, self.circuit)
+            if settings.llm_unpaid:
+                logger.warning(
+                    "Gemini unpaid tier: Google may use submitted content and human reviewers "
+                    "may read it; process public, non-sensitive documents only (ADR-0010)"
+                )
 
     def _concurrency(self, lane: Lane) -> int:
         return {
@@ -94,7 +122,9 @@ class Worker:
                 s.max_result_bytes,
             )
         if lane is Lane.SUMMARIZE:
-            return UnavailableSummarizer(self.store)
+            if self.llm is None:
+                return UnavailableSummarizer(self.store)
+            return GeminiSummarizer(self.store, self.repo, self.llm, s)
         return None  # parse_gemini arrives in M6: its jobs wait in the stream until then
 
     def build_runners(self) -> None:
@@ -116,8 +146,14 @@ class Worker:
                     sandbox_kills_before_fail=self.settings.sandbox_kills_before_fail,
                     max_deliveries=self.settings.max_deliveries,
                     claim_idle_ms=self.settings.claim_idle_ms,
+                    pause=self._circuit_pause if lane in LLM_LANES and self.llm else None,
                 )
             )
+
+    async def _circuit_pause(self) -> float:
+        """LLM lanes stop fetching while the circuit is open (docs/05 §8.3)."""
+        check = await self.circuit.peek()
+        return 0.0 if check.allowed else check.wait_seconds
 
     def request_stop(self) -> None:
         if not self._stop.is_set():
@@ -211,6 +247,9 @@ class Worker:
         if self.sandbox is not None:
             await asyncio.to_thread(self.sandbox.close)
         await self.storage.close()
+        if self.llm is not None:
+            with contextlib.suppress(Exception):
+                await self.llm.aclose()
         await self.redis.aclose()
         logger.info("worker stopped", extra={"consumer": self.consumer})
 

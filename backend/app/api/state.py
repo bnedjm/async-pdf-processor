@@ -10,6 +10,7 @@ from app.api.auth import ApiKeyStore
 from app.config import Settings
 from app.infra.redis.scripts import ScriptRegistry
 from app.infra.storage.base import Storage
+from app.llm.circuit import CircuitBreaker
 from app.repository import Repository
 from app.services.deletion import DeletionService
 from app.services.idempotency import IdempotencyStore
@@ -27,6 +28,7 @@ class Services:
     repo: Repository = field(init=False)
     ingest: IngestService = field(init=False)
     deletion: DeletionService = field(init=False)
+    circuit: CircuitBreaker = field(init=False)
 
     def __post_init__(self) -> None:
         self.repo = Repository(self.redis, self.scripts, self.settings)
@@ -38,6 +40,17 @@ class Services:
             IdempotencyStore(self.redis, self.repo.keys, self.settings.idempotency_ttl_seconds),
         )
         self.deletion = DeletionService(self.repo, self.storage)
+        self.circuit = CircuitBreaker(
+            self.scripts,
+            self.repo.keys,
+            failure_threshold=self.settings.cb_failure_threshold,
+            open_seconds=self.settings.cb_open_seconds,
+            probe_ttl_seconds=self.settings.gemini_timeout_seconds + 30,
+        )
+
+    async def circuit_state(self) -> str:
+        """For /parsers and /admin/queues: never takes the half-open probe."""
+        return (await self.circuit.peek()).state.value
 
     async def aclose(self) -> None:
         await self.storage.close()

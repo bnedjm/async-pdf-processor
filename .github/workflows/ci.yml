@@ -43,6 +43,14 @@ jobs:
         run: uv run mypy
       - name: pytest
         run: uv run pytest --cov --cov-report=term --cov-report=xml --cov-fail-under=85 -q
+      - name: imports with runtime dependencies only
+        # Catches code importing a dev-only package (e.g. httpx), which the image lacks.
+        run: |
+          uv venv /tmp/runtime --python 3.12
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt > /tmp/runtime.txt
+          VIRTUAL_ENV=/tmp/runtime uv pip install -r /tmp/runtime.txt
+          VIRTUAL_ENV=/tmp/runtime uv pip install --no-deps .
+          cd /tmp && /tmp/runtime/bin/python -c "import app.api.main, app.worker.main, app.__main__"
       - name: pip-audit (runtime dependencies)
         run: |
           uv export --frozen --no-dev --no-emit-project --format requirements-txt > /tmp/requirements.txt

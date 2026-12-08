@@ -104,7 +104,7 @@ In production the process won't start if any of these is true:
 | `GEMINI_API_KEY(_FILE)` | *(empty)* | AI Studio. Empty → LLM unavailable (PyPDF still works; summaries report `summarizer_unavailable`) |
 | `GEMINI_BILLING` | `unpaid` | `unpaid` \| `paid`. Declared by the operator; drives the policy guard and the data notice |
 | `VERTEX_PROJECT` / `VERTEX_LOCATION` | — / `europe-west4` | Vertex backend |
-| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | [ADR-0012](adr/0012-default-model-gemini-3-5-flash-lite.md). Must accept `thinking_level` (Gemini 3+); check with the loop in [runbooks/gemini.md](runbooks/gemini.md) before switching |
 | `GEMINI_RPM` / `GEMINI_TPM` / `GEMINI_RPD` | `10` / `200000` / `500` | **Set these to the limits shown in AI Studio for your project.** The defaults are conservative placeholders. |
 | `GEMINI_TOKENS_PER_PDF_PAGE` | `600` | Estimate, corrected by actual usage |
 | `GEMINI_PAGES_PER_CHUNK` | `10` | |
@@ -113,7 +113,11 @@ In production the process won't start if any of these is true:
 | `GEMINI_TIMEOUT_SECONDS` | `120` | Per request |
 | `LLM_MAX_RETRIES` | `4` | |
 | `CB_FAILURE_THRESHOLD` / `CB_OPEN_SECONDS` | `5` / `60` | |
-| `SUMMARY_SINGLE_PASS_MAX_TOKENS` | `100000` | |
+| `SUMMARY_SINGLE_PASS_MAX_TOKENS` | `100000` | Estimated input above this → map-reduce |
+| `SUMMARY_MAP_CHUNK_TOKENS` | `50000` | Size of each map part (estimated, consecutive pages) |
+| `SUMMARY_MAX_OUTPUT_TOKENS` | `2048` | Per summary call |
+| `GEMINI_THINKING_LEVEL` | `minimal` | `minimal` \| `low` \| `medium` \| `high`. Temperature is left at the provider default (Google recommends 1.0 for Gemini 3) |
+| `LLM_MAX_WAIT_SECONDS` | `60` | Longest a job waits in place for the quota, an open circuit or a provider `RetryInfo` delay. Longer → the circuit opens (for provider delays) and the job is released to wait in the stream |
 | `LLM_ALLOW_UNPAID_IN_PRODUCTION` | `false` | Explicit override, logged |
 
 ## Process-level variables (set by the image or entrypoint)

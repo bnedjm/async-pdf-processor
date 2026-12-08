@@ -112,7 +112,11 @@ async def queues(services: ServicesDep, _admin: AdminDep) -> QueuesOut:
                 consumers=consumers,
             )
         )
-    return QueuesOut(lanes=lanes, dead_letter=int(await redis.xlen(keys.dead)), circuit="closed")
+    return QueuesOut(
+        lanes=lanes,
+        dead_letter=int(await redis.xlen(keys.dead)),
+        circuit=await services.circuit_state(),
+    )
 
 
 def _entry(entry_id: str, fields: dict[str, str]) -> DeadLetterOut:

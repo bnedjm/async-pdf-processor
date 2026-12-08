@@ -298,3 +298,90 @@ async def test_recovery_and_admin_as_restricted_users(
             assert replay.status_code == 202, replay.text
     finally:
         await redis.aclose()
+
+
+async def test_llm_platform_as_restricted_worker(
+    worker_acl_user: tuple[str, str],
+    acl_user: tuple[str, str],
+    make_settings: Callable[..., Settings],
+    redis_client: Redis,
+    key_prefix: str,
+) -> None:
+    """M5 scripts (llm_quota_take, llm_tokens_adjust, circuit_breaker) and the summarize
+    lane as the worker user; the circuit state as the api user."""
+    from app.domain.enums import Lane
+    from app.infra.redis.client import create_redis
+    from app.infra.redis.scripts import ScriptRegistry
+    from app.infra.redis.streams import ensure_groups
+    from app.pipeline.store import PipelineStore
+    from app.repository import Repository
+    from app.worker.runner import LaneRunner
+    from app.worker.summarizer import GeminiSummarizer
+    from tests.llm_fakes import FakeModels, RecordingSleep, make_client, response
+
+    w_user, w_pass = worker_acl_user
+    settings = make_settings(
+        redis_username=w_user, redis_password=w_pass, gemini_api_key="k", gemini_rpd=100
+    )
+    redis = create_redis(settings, name="acl-llm")
+    try:
+        scripts = ScriptRegistry(redis)
+        await scripts.load_all()
+        store = PipelineStore(redis, scripts, settings)
+        await ensure_groups(redis, store.keys)
+        p = key_prefix
+        await redis_client.hset(
+            f"{p}doc:d1",
+            mapping={
+                "id": "d1",
+                "batch_id": "b1",
+                "owner": "dev",
+                "filename": "a.pdf",
+                "parser": "pypdf",
+                "status": "summarizing",
+                "object_key": "uploads/d1.pdf",
+                "size_bytes": "1",
+                "sha256": "0" * 64,
+                "content_format": "text",
+                "created_at": "2026-12-08T00:00:00.000Z",
+                "updated_at": "2026-12-08T00:00:00.000Z",
+                "expires_at": "2026-12-09T00:00:00.000Z",
+                "page_count": "1",
+            },
+        )
+        await redis_client.hset(f"{p}doc:d1:pages", "1", "some text")
+        mid = await redis_client.xadd(
+            f"{p}stream:summarize", {"schema_version": "1", "doc_id": "d1", "batch_id": "b1"}
+        )
+        await redis_client.xreadgroup("workers", "w", {f"{p}stream:summarize": ">"}, count=1)
+
+        models = FakeModels(default=response("ok", input_tokens=50))
+        client = make_client(settings, scripts, models, sleep=RecordingSleep())
+        repo = Repository(redis, scripts, settings)
+        runner = LaneRunner(
+            lane=Lane.SUMMARIZE,
+            handler=GeminiSummarizer(store, repo, client, settings),
+            store=store,
+            repo=repo,
+            redis=redis,
+            consumer="w",
+            concurrency=1,
+            deadline_seconds=10,
+            sandbox_kills_before_fail=2,
+        )
+        runner._spawn(str(mid), {"schema_version": "1", "doc_id": "d1", "batch_id": "b1"})
+        await runner.drain(10)
+        assert await redis_client.hget(f"{p}doc:d1", "summary") == "ok"
+        await client.circuit.record_failure("x")
+        await client.circuit.open_for(1, "x")
+        assert (await client.circuit.check()).state.value == "open"
+
+        a_user, a_pass = acl_user
+        async with running_app(make_settings, redis_username=a_user, redis_password=a_pass) as (
+            _a,
+            api,
+        ):
+            queues = await api.get("/api/v1/admin/queues")
+            assert queues.json()["circuit"] == "open"
+    finally:
+        await redis.aclose()

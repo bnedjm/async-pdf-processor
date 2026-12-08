@@ -157,7 +157,28 @@
 - Deleting mid-parse → status `cancelled`, then erased, and the worker aborts.
 - A job artificially dropped → the reconciler re-drives it.
 
-## M5 — LLM platform & summarize lane
+## M5 — LLM platform & summarize lane ✅ (PR, 2026-12-08)
+
+> **Implementation notes:**
+> - **Exit criteria:**
+>   - Fake-client tests (`tests/integration/test_llm.py`, `test_summarizer.py`) run against real Redis with a fake provider returning real SDK types: 429 with `RetryInfo` then success; the circuit opening after the threshold, the lane pausing (not even reading), the half-open probe (exactly one of three callers gets it) and closing; two workers with three tasks each never exceeding RPM or TPM together (randomised costs, three seeds); the map-reduce split covering every page once, in order, within budget; `SAFETY` → `llm_blocked`.
+>   - **Live smoke test** (`tests/live/test_gemini_live.py`, marker `live`, excluded by default): summarises the 4-page public sample with the real API. Run locally with `GEMINI_API_KEY=... uv run pytest -m live tests/live`, or nightly via `.github/workflows/live.yml` once the repository secret `GEMINI_API_KEY` exists.
+>   - **Verified live end to end (2026-12-08, product owner's machine, Docker Compose):** both samples completed with real summaries in one call each: English for the 4-page sample, German for the 117-page thesis, both in the prompt's format (3-sentence overview + 5–6 bullets), with model and prompt version recorded.
+> - **Incident during the live run:** `gemini-3.1-flash-lite` returned `503` "high demand" for every request (confirmed with a direct `curl`). The app behaved as designed: circuit open, lane paused, documents kept in `summarizing`. The default model became `gemini-3.5-flash-lite` ([ADR-0012](adr/0012-default-model-gemini-3-5-flash-lite.md)).
+> - **For M8:** summaries can contain LaTeX math (`$\mathbb{R}^3$` in the thesis summary): the UI's Markdown renderer needs math support (KaTeX) or must show it as plain text.
+> - **Found while testing:**
+>   - The reduce step recursed forever when two part summaries were together larger than the single-pass limit. Two summaries are now always combined directly.
+>   - The SDK (3.7) sends through `httpx2`, not `httpx`, so network errors slipped past the transient mapping. Both are mapped now.
+>   - The first local run against Google (503 "high demand") showed two requests from one worker going out together as the half-open probe: the probe was owned per worker. It is owned per request now, and other requests re-check every second while it runs instead of waiting out the probe's TTL.
+>   - The first fix for that imported `httpx`, which is only a dev dependency: the worker image crashed at import (CI e2e and the first local run). Both modules are now optional imports, and CI imports the app with runtime dependencies only.
+> - **Changed from the plan:**
+>   - Temperature stays at the provider default (Google's Gemini 3 guidance), not 0.
+>   - The retry loop is hand-written instead of `tenacity` (see 05 §8.4).
+>   - Prompts live in `app/llm/prompts/`, so they ship inside the package.
+>   - With a key configured, the Gemini **parser** is still refused (`422`) until M6, so uploads can't wait in an unconsumed lane.
+> - **Additions:** `LLM_MAX_WAIT_SECONDS`, `GEMINI_THINKING_LEVEL`, `SUMMARY_MAP_CHUNK_TOKENS`, `SUMMARY_MAX_OUTPUT_TOKENS`; metrics `llm_*` and `lane_paused`; LLM lanes stop reclaiming while the circuit is open; `scripts/demo.sh` shows status counts.
+> - **Set before relying on it:** `GEMINI_RPM` / `GEMINI_TPM` / `GEMINI_RPD` to the limits AI Studio shows for your project (`docs/runbooks/gemini.md`).
+
 
 **Deliverables:**
 

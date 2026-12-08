@@ -5,7 +5,7 @@
 
 ## Context
 
-`gemini-3.1-flash-lite` accepts PDFs as input, with a 1,048,576-token input limit and a 65,536-token output limit. We need **per-page** Markdown with reliable page numbers. Sending a whole PDF in one call and asking for Markdown has three problems:
+`gemini-3.1-flash-lite` (the default model when this was written; now `gemini-3.5-flash-lite`, [ADR-0012](0012-default-model-gemini-3-5-flash-lite.md)) accepts PDFs as input, with a 1,048,576-token input limit and a 65,536-token output limit. We need **per-page** Markdown with reliable page numbers. Sending a whole PDF in one call and asking for Markdown has three problems:
 
 - Output for long documents can exceed the 65k output-token limit.
 - Page boundaries in free-form output are unreliable.

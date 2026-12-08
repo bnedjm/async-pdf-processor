@@ -16,7 +16,7 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | 10 | [Testing & delivery](10-testing-and-delivery.md) | Test strategy, quality gates, CI/CD |
 | — | [Design review 2026-12-07](reviews/2026-12-07-principal-design-review.md) | Principal review of v1 and how each finding was resolved |
 | — | [M1 retrospective](reviews/2026-12-07-m1-retrospective.md) | What shipped, issues found, lessons and process changes, carried-forward items |
-| — | [Runbooks](runbooks/) | [Local development stack](runbooks/local-development.md), [dead letters and stuck jobs](runbooks/dead-letters.md); more operational runbooks follow in M7 |
+| — | [Runbooks](runbooks/) | [Local development stack](runbooks/local-development.md), [dead letters and stuck jobs](runbooks/dead-letters.md), [Gemini summaries](runbooks/gemini.md); more operational runbooks follow in M7 |
 
 ## Architecture decision records
 
@@ -33,3 +33,4 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | [0009](adr/0009-api-key-auth-and-ownership.md) | API-key authentication and resource ownership | Accepted |
 | [0010](adr/0010-llm-data-handling-policy.md) | LLM data-handling policy | Accepted (free tier for now) |
 | [0011](adr/0011-seaweedfs-replaces-minio.md) | SeaweedFS replaces MinIO as the bundled S3 store | Accepted |
+| [0012](adr/0012-default-model-gemini-3-5-flash-lite.md) | Default model `gemini-3.5-flash-lite` | Accepted |

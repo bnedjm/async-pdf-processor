@@ -44,12 +44,13 @@
 | `dead_letter_total` | counter | `lane`, `code` |
 | `reclaimed_total`, `reconciled_total`, `lease_lost_total` | counter | `lane` |
 | `sandbox_kills_total` | counter | `reason` = `timeout` \| `memory` \| `crash` |
-| `llm_requests_total` | counter | `op` = `parse` \| `summary`, `outcome` |
-| `llm_request_duration_seconds` | histogram | `op` |
-| `llm_tokens_total` | counter | `direction` = `input` \| `output` |
-| `llm_ratelimit_wait_seconds` | histogram | `bucket` |
-| `llm_circuit_state` | gauge | `state` |
-| `llm_rpd_used_ratio` | gauge | — |
+| `llm_requests_total` | counter | `provider`, `purpose` (`summary`, `summary_map`, `summary_reduce`, later `parse`), `outcome` (`ok`, `llm_blocked`, `llm_bad_request`, `ratelimited`, `transient`, `config`) |
+| `llm_request_duration_seconds` | histogram | `provider`, `purpose` |
+| `llm_tokens_total` | counter | `provider`, `kind` = `input` \| `output` (as reported by the provider) |
+| `llm_quota_wait_seconds` | histogram | `provider`: time waiting for the shared RPM/TPM quota |
+| `llm_token_estimate_ratio` | histogram | `provider`: actual / estimated input tokens (estimate quality) |
+| `llm_circuit_state` | gauge | `provider`: 0 closed, 1 half-open, 2 open |
+| `lane_paused` | gauge | `lane`: 1 while an LLM lane stops reading because the circuit is open |
 
 The leader samples queue gauges every 15 s from `XINFO GROUPS` / `XPENDING`, so N workers don't all poll Redis.
 
@@ -67,7 +68,7 @@ The SLO targets are in [01 §3](01-requirements.md#service-level-objectives). Al
 | `DeadLettersIncreasing` | `increase(dead_letter_total[15m]) > 5` | ticket |
 | `PoisonPdfs` | `increase(sandbox_kills_total[1h]) > 10` | ticket |
 | `LlmCircuitOpen` | Circuit open > 10 min | ticket |
-| `LlmDailyQuotaNear` | `llm_rpd_used_ratio > 0.8` | ticket |
+| `LlmCircuitOpen` | `max(llm_circuit_state) == 2` for 15 min | ticket (summaries wait; check the reason in `GET /admin/queues` and the worker logs) |
 | `RedisMemoryHigh` | `used_memory / maxmemory > 0.8` (redis_exporter) | page at 0.9 |
 | `RetentionOverdue` | `object_retention_overdue_seconds > 3600` (the sweeper is falling behind or not running) | ticket |
 | `ReconcilerActive` | `increase(reconciled_total[1h]) > 0` | ticket (it should normally be zero) |
