@@ -255,12 +255,12 @@ jobs:
           echo "upload: HTTP $code $(head -c 300 /tmp/up4.json)"
           test "$code" = "202"
           for _ in $(seq 1 45); do
-            curl -fsS -m 20 http://127.0.0.1:16686/api/services > /tmp/svc.json || true
-            jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' \
+            curl -fsS -m 20 http://127.0.0.1:16686/api/v3/services > /tmp/svc.json || true
+            jq -e '.services | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' \
               /tmp/svc.json >/dev/null && break
             sleep 2
           done
-          if ! jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' /tmp/svc.json; then
+          if ! jq -e '.services | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' /tmp/svc.json; then
             enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
             echo "::error title=jaeger services::$(head -c 800 /tmp/svc.json | enc)"
             echo "::error title=tracing log lines::$(docker compose logs --no-color api worker 2>&1 | grep -iE 'opentelemetry|otlp|export|trac' | tail -20 | cut -c1-400 | enc)"
