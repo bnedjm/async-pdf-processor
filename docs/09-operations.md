@@ -131,7 +131,7 @@ latency-monitor-threshold 100
 ## 7. Deployments
 
 - **Rolling restart:** start the new workers before stopping the old ones. Old workers drain on SIGTERM (within the grace period); work they didn't finish is reclaimed through the lease.
-- **Message compatibility:** `schema_version` N and N-1 are accepted, so mixed-version fleets are safe for one release.
+- **Message compatibility:** `schema_version` N and N-1 are accepted, so mixed-version fleets are safe for one release. When a release raises the version, **roll out the workers before the API** (the API enqueues the new version). A message too new for a worker still running is moved to `stream:dead` as `unsupported_schema` without touching the document; the reconciler re-drives the document after `STUCK_AFTER_SECONDS`, or replay it from the dead letters once every worker is upgraded ([runbook](runbooks/dead-letters.md)).
 - **Lua scripts:** versioned by content hash (SHA) and loaded at startup, so old and new code can run their own versions side by side.
 - **Configuration** changes go through environment and secrets; API keys are reloaded automatically when the key file changes (checked every `API_KEYS_RELOAD_SECONDS`, 30 s by default).
 
