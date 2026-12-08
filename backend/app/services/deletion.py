@@ -11,6 +11,7 @@ import logging
 
 from app.domain.models import BatchRecord, DocumentRecord
 from app.infra.storage.base import Storage
+from app.observability.audit import audit
 from app.repository import Repository
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,7 @@ class DeletionService:
         await self.repo.cancel_document(doc)
         await self.repo.erase_document(doc)
         await self._delete_object(doc.object_key)
-        logger.info("document erased", extra={"doc_id": doc.id, "batch_id": doc.batch_id})
+        audit("delete", doc_id=doc.id, batch_id=doc.batch_id, sha256=doc.sha256)
 
     async def delete_batch(self, batch: BatchRecord, docs: list[DocumentRecord]) -> None:
         for doc in docs:

@@ -141,6 +141,8 @@ In production the process won't start if any of these is true:
 | `IMAGE_TAG` | `dev` | Tag of the locally built application image |
 | `INIT_ATTEMPTS` | `30` | `storage-init` waits and retries (2 s apart) |
 | `SEAWEED_MASTER` / `SEAWEED_FILER` | `storage:9333` / `storage:8888` | Used by `storage-init`; `weed shell` needs both |
+| `REDIS_MEMORY_LIMIT` / `STORAGE_MEMORY_LIMIT` / `API_MEMORY_LIMIT` / `EDGE_MEMORY_LIMIT` | `1g` / `1g` / `1g` / `256m` | Container memory limits (M9). Redis: `maxmemory` 512 MB plus copy-on-write headroom for persistence |
+| `WORKER_MEMORY_LIMIT` | `3584m` | `SANDBOX_WORKERS` × `SANDBOX_MEMORY_MB` × 2 PDF-parsing lanes + 256 MB ([09 §4](09-operations.md#4-capacity-planning)). Raise it with either setting |
 
 ## Secret files (`./secrets`, git-ignored)
 

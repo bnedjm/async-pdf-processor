@@ -36,6 +36,7 @@ from app.domain.ids import new_id
 from app.domain.models import BatchRecord, DocumentRecord, UploadDocumentOut, UploadResponse
 from app.infra.redis.streams import lane_backlog
 from app.infra.storage.base import Storage, StorageUnavailableError, digest_stream
+from app.observability.audit import audit
 from app.observability.metrics import (
     IDEMPOTENT_REPLAYS,
     RATE_LIMITED,
@@ -275,9 +276,11 @@ class IngestService:
             await self._cleanup(stored)
             raise
 
-        logger.info(
-            "batch accepted",
-            extra={"batch_id": batch_id, "documents": len(docs), "parser": parser.value},
+        audit(
+            "upload",
+            batch_id=batch_id,
+            parser=parser.value,
+            documents=[{"id": d.id, "sha256": d.sha256, "size_bytes": d.size_bytes} for d in docs],
         )
         return UploadResponse(
             batch_id=batch_id,

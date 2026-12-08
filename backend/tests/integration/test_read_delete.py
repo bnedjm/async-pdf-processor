@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 from redis.asyncio import Redis
 
 from app.config import Settings
+from app.observability.context import get_log_context
 from tests.helpers import files_part, make_pdf, running_app
 
 pytestmark = pytest.mark.redis
@@ -280,3 +282,46 @@ async def test_parsers_exposes_upload_limits(
         "max_request_bytes": 100 * 1024 * 1024,
         "max_pages": 300,
     }
+
+
+async def test_upload_and_delete_are_audited(
+    redis_client: Redis, make_settings: Callable[..., Settings], api_keys: dict[str, str]
+) -> None:
+    # docs/08 §2 (Repudiation): who, what, from where, which request; never content.
+    records: list[logging.LogRecord] = []
+    contexts: list[dict[str, Any]] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+            contexts.append(get_log_context())
+
+    handler = Capture()
+    audit_log = logging.getLogger("app.audit")
+    audit_log.addHandler(handler)
+    previous = audit_log.level
+    audit_log.setLevel(logging.INFO)
+    alice = {"Authorization": f"Bearer {api_keys['user']}"}
+    try:
+        async with running_app(make_settings, auth_disabled=False) as (_app, client):
+            up = await _upload(client, **alice)
+            doc = up["documents"][0]
+            deleted = await client.delete(f"/api/v1/documents/{doc['id']}", headers=alice)
+            assert deleted.status_code == 204
+    finally:
+        audit_log.removeHandler(handler)
+        audit_log.setLevel(previous)
+
+    assert [r.__dict__["action"] for r in records] == ["upload", "delete"]
+    upload, delete = records
+    assert upload.__dict__["documents"] == [
+        {"id": doc["id"], "sha256": doc["sha256"], "size_bytes": doc["size_bytes"]}
+    ]
+    assert delete.__dict__["doc_id"] == doc["id"]
+    assert delete.__dict__["sha256"] == doc["sha256"]
+    for record, context in zip(records, contexts, strict=True):
+        assert record.__dict__["audit"] is True
+        assert record.__dict__["client_ip"] == "127.0.0.1"
+        assert context["principal"] == "alice"
+        assert context["request_id"]
+        assert "doc0.pdf" not in str(record.__dict__)  # no filenames in the audit trail

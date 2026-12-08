@@ -21,6 +21,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.domain.errors import AppError, InternalError, RequestTooLarge
+from app.observability.audit import reset_client_ip, set_client_ip
 from app.observability.context import request_id, scoped
 from app.observability.metrics import HTTP_LATENCY, HTTP_REQUESTS
 
@@ -67,6 +68,7 @@ class RequestContextMiddleware:
                     headers.setdefault("Cache-Control", "no-store")
             await send(message)
 
+        ip_token = set_client_ip(_client_ip(scope))
         with scoped(request_id=request_id):
             try:
                 await self.app(scope, receive, send_wrapper)
@@ -98,6 +100,7 @@ class RequestContextMiddleware:
                             "client_ip": _client_ip(scope),
                         },
                     )
+                reset_client_ip(ip_token)
 
 
 def _header(scope: Scope, name: bytes) -> str | None:

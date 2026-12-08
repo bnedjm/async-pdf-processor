@@ -38,7 +38,7 @@
 | `edge` | `nginx` (pinned digest) | Single entry point. Serves the SPA, proxies `/api`, enforces the body-size limit, adds security headers. |
 | `api` | `backend/` image, `api` command | Stateless HTTP service. Scales to R replicas. |
 | `worker` | `backend/` image, `worker` command | Runs one or more **lanes** (`WORKER_LANES`). By default one service runs all lanes; production can split them into `worker-pypdf`, `worker-gemini` and `worker-summarize`. |
-| `redis` | `redis:7-alpine` (pinned) | Queue, state, leases, rate limits, events. Mounted `redis.conf` with production settings ([09 §5](09-operations.md#5-redis-production-settings)). |
+| `redis` | `redis:7.4.12-alpine` | Queue, state, leases, rate limits, events. Mounted `redis.conf` with production settings ([09 §5](09-operations.md#5-redis-production-settings)). |
 | `storage` | `chrislusf/seaweedfs` (pinned), single-container `mini` mode | S3-compatible object storage ([ADR-0011](adr/0011-seaweedfs-replaces-minio.md)). The bucket is created at startup, and per-service S3 identities come from a config file built from secrets. |
 | `storage-init` | same image, one-shot | Sets the bucket's 2-day TTL as a retention backup (`weed shell fs.configure`). |
 | `prometheus`, `grafana` | optional `observability` profile | Metrics scraping, the bundled dashboard, alert rules. |

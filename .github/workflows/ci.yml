@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly on main: dependency and image scans catch CVEs published since the last change.
+  schedule:
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read
@@ -124,7 +127,17 @@ jobs:
           tags: async-pdf-processor:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: trivy scan (HIGH/CRITICAL, fixed only)
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: infra/nginx/Dockerfile
+          load: true
+          tags: async-pdf-processor-edge:ci
+          cache-from: type=gha,scope=edge
+          cache-to: type=gha,mode=max,scope=edge
+      # Both images: fixable HIGH/CRITICAL findings fail the build (as annotations), and
+      # a CycloneDX SBOM of each is kept as an artifact (docs/08 Supply chain).
+      - name: trivy scan, backend
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: async-pdf-processor:ci
@@ -132,14 +145,46 @@ jobs:
           ignore-unfixed: true
           exit-code: "0"
           format: json
-          output: trivy.json
+          output: trivy-backend.json
+      - name: trivy scan, edge
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor-edge:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: trivy-edge.json
       - name: trivy gate (findings become annotations)
         run: |
-          count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy.json)
-          jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? |
-            "::error title=\(.VulnerabilityID) \(.Severity)::\($t) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' trivy.json | head -40
-          echo "fixable HIGH/CRITICAL vulnerabilities: $count"
-          test "$count" -eq 0
+          total=0
+          for report in trivy-backend.json trivy-edge.json; do
+            count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$report")
+            jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? |
+              "::error title=\(.VulnerabilityID) \(.Severity)::\($t) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' "$report" | head -40
+            echo "$report: fixable HIGH/CRITICAL vulnerabilities: $count"
+            total=$((total + count))
+          done
+          test "$total" -eq 0
+      - name: SBOM, backend (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor:ci
+          scan-type: image
+          format: cyclonedx
+          output: sbom-backend.cdx.json
+      - name: SBOM, edge (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor-edge:ci
+          scan-type: image
+          format: cyclonedx
+          output: sbom-edge.cdx.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sbom
+          path: sbom-*.cdx.json
+          if-no-files-found: error
 
   e2e:
     name: e2e · docker compose stack
