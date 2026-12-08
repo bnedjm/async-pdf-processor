@@ -353,3 +353,31 @@ async def test_concurrent_uploads(
     batch_ids = {r.json()["batch_id"] for r in responses}
     assert len(batch_ids) == 50
     assert await redis_client.zcard(f"{key_prefix}idx:owner:dev:batches") == 50
+
+
+async def test_upload_metrics(redis_client: Redis, make_settings: Callable[..., Settings]) -> None:
+    from prometheus_client import REGISTRY
+
+    def value(name: str, labels: dict[str, str] | None = None) -> float:
+        return REGISTRY.get_sample_value(name, labels or {}) or 0.0
+
+    accepted = {"parser": "pypdf", "outcome": "accepted"}
+    before = (
+        value("upload_files_total", accepted),
+        value("upload_bytes_total"),
+        value("idempotent_replays_total"),
+        value("rate_limited_total", {"kind": "principal"}),
+    )
+    async with running_app(make_settings, api_uploads_per_minute=2) as (_app, client):
+        headers = {"Idempotency-Key": "metrics-key-1"}
+        body = files_part(("a.pdf", PDF_A))
+        for _ in range(2):
+            await client.post(
+                "/api/v1/documents", data={"parser": "pypdf"}, files=body, headers=headers
+            )
+        limited = await client.post("/api/v1/documents", data={"parser": "pypdf"}, files=body)
+    assert limited.status_code == 429
+    assert value("upload_files_total", accepted) == before[0] + 1
+    assert value("upload_bytes_total") == before[1] + len(PDF_A)
+    assert value("idempotent_replays_total") == before[2] + 1
+    assert value("rate_limited_total", {"kind": "principal"}) == before[3] + 1

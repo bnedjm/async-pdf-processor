@@ -8,6 +8,7 @@ from redis.asyncio import Redis
 
 from app.api.auth import ApiKeyStore
 from app.config import Settings
+from app.infra.redis.client import create_redis
 from app.infra.redis.scripts import ScriptRegistry
 from app.infra.storage.base import Storage
 from app.llm.circuit import CircuitBreaker
@@ -29,6 +30,8 @@ class Services:
     ingest: IngestService = field(init=False)
     deletion: DeletionService = field(init=False)
     circuit: CircuitBreaker = field(init=False)
+    sse_redis: Redis = field(init=False)
+    sse_active: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
         self.repo = Repository(self.redis, self.scripts, self.settings)
@@ -40,6 +43,11 @@ class Services:
             IdempotencyStore(self.redis, self.repo.keys, self.settings.idempotency_ttl_seconds),
         )
         self.deletion = DeletionService(self.repo, self.storage)
+        # SSE streams hold a connection while blocked in XREAD: a separate, bounded pool
+        # keeps them from starving ordinary requests (ADR-0008).
+        self.sse_redis = create_redis(
+            self.settings, pool_size=self.settings.sse_max_connections + 4, name="api-sse"
+        )
         self.circuit = CircuitBreaker(
             self.scripts,
             self.repo.keys,
@@ -54,4 +62,5 @@ class Services:
 
     async def aclose(self) -> None:
         await self.storage.close()
+        await self.sse_redis.aclose()
         await self.redis.aclose()

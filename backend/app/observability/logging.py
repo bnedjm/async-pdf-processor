@@ -47,7 +47,9 @@ def redact_value(key: str, value: Any) -> Any:
 
 
 def _record_fields(record: logging.LogRecord) -> dict[str, Any]:
-    fields: dict[str, Any] = {}
+    from app.observability.tracing import log_ids  # late: tracing imports config
+
+    fields: dict[str, Any] = dict(log_ids())
     for key, value in get_log_context().items():
         fields[key] = redact_value(key, value)
     for key, value in record.__dict__.items():

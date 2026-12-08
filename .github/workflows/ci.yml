@@ -198,18 +198,83 @@ jobs:
           test "$(jq -r '.lanes[] | select(.lane=="parse_pypdf") | .pending' /tmp/q.json)" = "0"
           curl -fsS -H "Authorization: Bearer ${ADMIN_KEY}" "$E/admin/dead-letters" \
             | jq -e '[.items[].error_code] | index("encrypted_pdf")' >/dev/null
+          # SSE through the edge (M7): unbuffered, snapshot first, complete closes the stream
+          code=$(curl -s -o /tmp/up3.json -w '%{http_code}' -H "$A" -F parser=pypdf \
+            -F files=@samples/latex-4-pages.pdf "$E/documents")
+          test "$code" = "202"
+          batch=$(jq -r .batch_id /tmp/up3.json)
+          timeout 90 curl -sN -H "$A" "$E/batches/$batch/events" > /tmp/sse.txt
+          head -c 600 /tmp/sse.txt
+          grep -q '^event: snapshot' /tmp/sse.txt
+          grep -q '^event: complete' /tmp/sse.txt
+          test "$(grep -c '^event: document' /tmp/sse.txt)" -ge 1
           # The documented quick start works as written
           TIMEOUT=120 scripts/demo.sh samples/latex-4-pages.pdf
           # Body-size limit at the edge (layer 1)
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - name: observability profile (metrics, alerts, dashboard, traces)
+        timeout-minutes: 12
+        env:
+          COMPOSE_PROFILES: observability
+          OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+        run: |
+          set -euxo pipefail
+          trap 'echo "::error title=observability check failed::line $LINENO: $BASH_COMMAND"' ERR
+          docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
+            prom/prometheus:v3.15.1 check rules /cfg/alerts.yml
+          docker compose up -d
+          python3 scripts/compose_wait.py --timeout 180
+          # Prometheus scrapes the API and every worker
+          for _ in $(seq 1 45); do
+            curl -fsS -m 20 http://127.0.0.1:9090/api/v1/targets > /tmp/t.json || true
+            jq -e '[.data.activeTargets[] | select(.labels.job=="api" or .labels.job=="worker")]
+              | (length >= 2) and all(.health == "up")' /tmp/t.json >/dev/null && break
+            sleep 2
+          done
+          jq -c '[.data.activeTargets[] | {job: .labels.job, health, lastError}]' /tmp/t.json
+          jq -e '[.data.activeTargets[] | select(.labels.job=="api" or .labels.job=="worker")]
+            | (length >= 2) and all(.health == "up")' /tmp/t.json
+          curl -fsS -m 20 http://127.0.0.1:9090/api/v1/rules | jq -e '[.data.groups[].rules[]] | length >= 10'
+          # Grafana: dashboard provisioned and the Prometheus datasource works
+          curl -fsS -m 20 http://127.0.0.1:3000/api/dashboards/uid/async-pdf-processor \
+            | jq -e '.dashboard.panels | length > 20'
+          # The anonymous Viewer queries Prometheus through Grafana's datasource proxy.
+          curl -fsS -m 20 "http://127.0.0.1:3000/api/datasources/proxy/uid/prometheus/api/v1/query?query=up" \
+            | jq -e '.status == "success" and (.data.result | length >= 2)'
+          # A traced upload reaches Jaeger from both the API and the worker
+          A="Authorization: Bearer ${API_KEY}"
+          E=http://localhost:8080/api/v1
+          for _ in $(seq 1 30); do
+            code=$(curl -s -m 60 -o /tmp/up4.json -w '%{http_code}' -H "$A" -F parser=pypdf \
+              -F files=@samples/latex-4-pages.pdf "$E/documents")
+            [ "$code" = "429" ] || break
+            sleep 3
+          done
+          echo "upload: HTTP $code $(head -c 300 /tmp/up4.json)"
+          test "$code" = "202"
+          for _ in $(seq 1 45); do
+            curl -fsS -m 20 http://127.0.0.1:16686/api/v3/services > /tmp/svc.json || true
+            jq -e '.services | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' \
+              /tmp/svc.json >/dev/null && break
+            sleep 2
+          done
+          if ! jq -e '.services | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' /tmp/svc.json; then
+            enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
+            echo "::error title=jaeger services::$(head -c 800 /tmp/svc.json | enc)"
+            echo "::error title=tracing log lines::$(docker compose logs --no-color api worker 2>&1 | grep -iE 'opentelemetry|otlp|export|trac' | tail -20 | cut -c1-400 | enc)"
+            echo "::error title=jaeger receiver lines::$(docker compose logs --no-color jaeger 2>&1 | grep -iE 'otlp|4318|receiver|error' | tail -15 | cut -c1-300 | enc)"
+            exit 1
+          fi
       - name: diagnostics as annotations (readable via the checks API)
         if: failure()
+        env:
+          COMPOSE_PROFILES: observability
         run: |
           enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
           echo "::error title=compose ps::$(docker compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}' | enc)"
-          for svc in redis storage storage-init api worker edge; do
+          for svc in redis storage storage-init api worker edge prometheus grafana jaeger; do
             echo "::error title=logs ${svc}::$(docker compose logs --no-color --tail 25 "$svc" 2>&1 | cut -c1-600 | enc)"
           done
       - name: logs
@@ -237,4 +302,11 @@ jobs:
           curl -sSfL -o /tmp/gl.tgz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           tar -xzf /tmp/gl.tgz -C /tmp gitleaks
-          /tmp/gitleaks git --redact --verbose --exit-code 1 .
+          # Findings become annotations (rule, file, line; secrets redacted), readable via
+          # the checks API as well as in the UI.
+          if ! /tmp/gitleaks git --redact --verbose --exit-code 1 \
+              --report-format json --report-path /tmp/gitleaks.json .; then
+            jq -r '.[] | "::error file=\(.File),line=\(.StartLine),title=gitleaks \(.RuleID)::\(.Description) (commit \(.Commit[0:12]))"' \
+              /tmp/gitleaks.json
+            exit 1
+          fi

@@ -21,6 +21,7 @@ from app.config import Settings
 from app.domain.clock import utcnow
 from app.domain.enums import DocumentStatus, ParserType
 from app.domain.errors import (
+    AppError,
     EmptyFile,
     FileTooLarge,
     Overloaded,
@@ -35,6 +36,13 @@ from app.domain.ids import new_id
 from app.domain.models import BatchRecord, DocumentRecord, UploadDocumentOut, UploadResponse
 from app.infra.redis.streams import lane_backlog
 from app.infra.storage.base import Storage, StorageUnavailableError, digest_stream
+from app.observability.metrics import (
+    IDEMPOTENT_REPLAYS,
+    RATE_LIMITED,
+    UPLOAD_BYTES,
+    UPLOAD_FILES,
+)
+from app.observability.tracing import current_traceparent
 from app.repository import Repository
 from app.services.idempotency import IdempotencyStore
 from app.services.ratelimit import RateDecision, UploadRateLimiter
@@ -147,6 +155,7 @@ class IngestService:
         """Called BEFORE the body is read, so floods are rejected without spooling."""
         decision = await self.rate_limiter.take(principal)
         if not decision.allowed:
+            RATE_LIMITED.labels(kind="principal").inc()
             error = RateLimited(
                 decision.retry_after_seconds,
                 f"Upload rate limit of {decision.limit}/min reached; retry later.",
@@ -158,6 +167,7 @@ class IngestService:
     async def check_backlog(self, parser: ParserType) -> None:
         backlog = await lane_backlog(self.repo.redis, self.repo.keys, parser.lane)
         if backlog >= self.settings.max_lane_backlog:
+            RATE_LIMITED.labels(kind="backlog").inc()
             logger.warning(
                 "upload shed: lane backlog", extra={"lane": parser.lane.value, "backlog": backlog}
             )
@@ -174,12 +184,17 @@ class IngestService:
         rate: RateDecision | None = None,
     ) -> IngestResult:
         self.check_parser(parser)
-        validated = await self.validate(files)
+        try:
+            validated = await self.validate(files)
+        except AppError:
+            UPLOAD_FILES.labels(parser=parser.value, outcome="rejected").inc(len(files))
+            raise
         fp = fingerprint(parser, validated)
 
         if idempotency_key:
             replay = await self.idempotency.begin(owner, idempotency_key, fp)
             if replay is not None:
+                IDEMPOTENT_REPLAYS.inc()
                 response = UploadResponse.model_validate(replay.response)
                 return IngestResult(response=response, rate=rate, replayed=True)
 
@@ -191,6 +206,8 @@ class IngestService:
                 await self.idempotency.abandon(owner, idempotency_key)
             raise
 
+        UPLOAD_FILES.labels(parser=parser.value, outcome="accepted").inc(len(validated))
+        UPLOAD_BYTES.inc(sum(f.size for f in validated))
         if idempotency_key:
             await self.idempotency.complete(
                 owner, idempotency_key, fp, response.model_dump(mode="json")
@@ -203,6 +220,7 @@ class IngestService:
         now = utcnow()
         expires = now + timedelta(seconds=self.settings.result_ttl_seconds)
         batch_id = new_id()
+        trace_parent = current_traceparent()
         docs: list[DocumentRecord] = []
         for f in files:
             doc_id = new_id()
@@ -221,6 +239,7 @@ class IngestService:
                     created_at=now,
                     updated_at=now,
                     expires_at=expires,
+                    trace_parent=trace_parent,
                 )
             )
 

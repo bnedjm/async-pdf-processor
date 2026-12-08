@@ -26,6 +26,7 @@ from app.domain.models import DocumentRecord
 from app.llm.client import GeminiClient
 from app.llm.errors import LlmBadRequestError, LlmBlockedError
 from app.llm.prompts import Prompt, load_prompt
+from app.observability.tracing import span
 from app.pipeline.errors import LeaseLostError
 from app.pipeline.jobs import JobMessage
 from app.pipeline.store import LeaseToken, PipelineStore
@@ -117,14 +118,15 @@ class GeminiSummarizer:
             except LlmBadRequestError as exc:
                 logger.warning("summary request rejected", extra={"error": exc.message[:300]})
                 error = "llm_bad_request"
-        committed = await self.store.commit_summary(
-            job,
-            token,
-            summary=summary,
-            summary_error=error,
-            model=self.client.model if error != "no_extractable_text" else None,
-            prompt_version=self.prompt.version if error != "no_extractable_text" else None,
-        )
+        with span("commit_summary", summary_error=error):
+            committed = await self.store.commit_summary(
+                job,
+                token,
+                summary=summary,
+                summary_error=error,
+                model=self.client.model if error != "no_extractable_text" else None,
+                prompt_version=self.prompt.version if error != "no_extractable_text" else None,
+            )
         if not committed:
             raise LeaseLostError(job.doc_id)
 

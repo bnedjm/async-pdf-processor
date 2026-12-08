@@ -1,0 +1,94 @@
+# Alert rules (docs/09 §2). Evaluated by Prometheus; route them with an Alertmanager
+# in production (not part of the local profile). RedisMemoryHigh needs redis_exporter,
+# which the local profile doesn't run.
+groups:
+  - name: async-pdf-processor
+    rules:
+      - alert: ApiErrorBudgetBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[1h])) / clamp_min(sum(rate(http_requests_total[1h])), 1e-9) > 14.4 * 0.001
+            and
+            sum(rate(http_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 1e-9) > 14.4 * 0.001
+          )
+          or
+          (
+            sum(rate(http_requests_total{status=~"5.."}[6h])) / clamp_min(sum(rate(http_requests_total[6h])), 1e-9) > 6 * 0.001
+            and
+            sum(rate(http_requests_total{status=~"5.."}[30m])) / clamp_min(sum(rate(http_requests_total[30m])), 1e-9) > 6 * 0.001
+          )
+        labels: { severity: page }
+        annotations:
+          summary: API 5xx responses are burning the 99.9 % error budget
+          runbook: docs/runbooks/queue-stalled.md
+
+      - alert: ApiLatencyHigh
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{method="GET", route!~".*/events"}[5m]))) > 0.3
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: p99 latency of read routes above 300 ms
+
+      - alert: PypdfLaneSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(lane_queue_wait_seconds_bucket{lane="parse_pypdf"}[10m]))) > 20
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: PyPDF jobs wait more than 20 s before starting (p95)
+
+      - alert: QueueStalled
+        expr: |
+          max by (stream) (stream_oldest_pending_age_seconds) > 900
+          or
+          (max by (stream) (delta(stream_lag[15m])) > 0 and on() sum(increase(lane_jobs_total[15m])) == 0)
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.stream }} is not making progress"
+          runbook: docs/runbooks/queue-stalled.md
+
+      - alert: NoWorkers
+        expr: absent(up{job="worker"} == 1) or sum(worker_up) == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: No worker is up
+          runbook: docs/runbooks/queue-stalled.md
+
+      - alert: DeadLettersIncreasing
+        expr: sum(increase(dead_letter_total[15m])) > 5
+        labels: { severity: ticket }
+        annotations:
+          summary: More than 5 jobs dead-lettered in 15 minutes
+          runbook: docs/runbooks/dead-letters.md
+
+      - alert: PoisonPdfs
+        expr: sum(increase(sandbox_kills_total[1h])) > 10
+        labels: { severity: ticket }
+        annotations:
+          summary: The sandbox killed more than 10 parsers in an hour
+          runbook: docs/runbooks/poison-pdf.md
+
+      - alert: LlmCircuitOpen
+        expr: max(llm_circuit_state) == 2
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: The Gemini circuit has been open for 15 minutes (LLM work is waiting)
+          runbook: docs/runbooks/gemini.md
+
+      - alert: RetentionOverdue
+        expr: max(object_retention_overdue_seconds) > 3600
+        labels: { severity: ticket }
+        annotations:
+          summary: Uploads are kept more than an hour past their 24 h retention
+          runbook: docs/runbooks/queue-stalled.md
+
+      - alert: ReconcilerActive
+        expr: sum(increase(reconciled_total[1h])) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: The reconciler re-drove stuck documents (should normally be zero)
+          runbook: docs/runbooks/queue-stalled.md

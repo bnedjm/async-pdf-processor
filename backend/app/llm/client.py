@@ -49,6 +49,7 @@ from app.observability.metrics import (
     LLM_TOKEN_ESTIMATE_ERROR,
     LLM_TOKENS,
 )
+from app.observability.tracing import span
 
 logger = logging.getLogger(__name__)
 
@@ -275,10 +276,14 @@ class GeminiClient:
         self, contents: Sequence[str | types.Part], config: types.GenerateContentConfig
     ) -> LlmResult:
         try:
-            async with asyncio.timeout(self.settings.gemini_timeout_seconds):
-                response = await self.models.generate_content(
-                    model=self.model, contents=list(contents), config=config
-                )
+            with span(
+                "llm.generate",
+                attributes={"gen_ai.system": PROVIDER, "gen_ai.request.model": self.model},
+            ):
+                async with asyncio.timeout(self.settings.gemini_timeout_seconds):
+                    response = await self.models.generate_content(
+                        model=self.model, contents=list(contents), config=config
+                    )
         except genai_errors.APIError as exc:
             raise map_api_error(exc) from exc
         except TimeoutError as exc:

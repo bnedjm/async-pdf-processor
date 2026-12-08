@@ -271,6 +271,13 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
   - `: ping` comment lines every `SSE_PING_SECONDS` (15).
 - **Auth:** browsers can't add headers with `EventSource`, so the UI uses a fetch-based SSE client that can send `Authorization`. Query-string tokens aren't accepted, because they leak into logs.
 - **Connection cap:** once a process holds more than `SSE_MAX_CONNECTIONS` streams, new ones get `503` + `Retry-After` and clients fall back to polling.
+- **As implemented (M7):**
+  - The stream starts with `retry: 3000`. The snapshot's `last_event_id` is read **before** the batch state (here and in `GET /batches/{id}`), so an event landing in between is sent again after the snapshot instead of being lost; clients treat `document` events idempotently.
+  - `document` data is the event-stream entry with `doc_id` renamed to `id`: `{"id", "status", "updated_at", ...}` plus `page_count`, `error_code` or `summary_error` when the change carries them.
+  - **Resume:** `Last-Event-ID` (header) or `?last_event_id=`; an id in another format is ignored (fresh snapshot). The missed events are replayed **before** the completion check, so reconnecting to a batch that finished meanwhile still delivers them, then `complete`.
+  - **Trimmed history:** detected from `XINFO STREAM` (`entries-added` − `length` with the first remaining id, and `max-deleted-entry-id`); on Redis 7.0 trimming doesn't update `max-deleted-entry-id`, so it can't be used alone. A possible gap → `snapshot` first (a false positive only costs a snapshot).
+  - The batch disappearing (deleted, expired) → `event: deleted` with `{"batch_id"}`, then the stream closes. This is checked after every ping and every batch of events.
+  - Streams read with `XREAD BLOCK` (`SSE_PING_SECONDS`) from a separate Redis pool sized `SSE_MAX_CONNECTIONS` + 4, so they can't starve ordinary requests. A client disconnect frees the slot at once (gauge `sse_connections`).
 
 ---
 

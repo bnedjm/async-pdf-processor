@@ -26,7 +26,9 @@ In production the process won't start if any of these is true:
 | `REDIS_POOL_SIZE` | `50` | General connection pool |
 | `KEY_PREFIX` | `` | |
 | `RESULT_TTL_SECONDS` | `86400` | |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | Tracing is off when empty |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | OTLP/HTTP base URL (spans go to `<url>/v1/traces`). Tracing is off when empty. With the `observability` Compose profile: `http://jaeger:4318` |
+| `PROMETHEUS_PORT` / `GRAFANA_PORT` / `JAEGER_UI_PORT` | `9090` / `3000` / `16686` | `observability` profile, bound to 127.0.0.1 |
+| `GRAFANA_ADMIN_PASSWORD` | `admin` | Local Grafana only (loopback; anonymous users get Viewer) |
 | `METRICS_PORT` | `9100` | Worker metrics endpoint, internal only. The API serves `/metrics` on its own port |
 | `SERVICE_NAME` | `async-pdf-processor` | Log and metrics `service` field (`-api` / `-worker` suffix added) |
 

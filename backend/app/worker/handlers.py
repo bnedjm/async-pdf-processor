@@ -9,6 +9,7 @@ from typing import Protocol
 from app.domain.enums import Lane
 from app.domain.models import DocumentRecord
 from app.infra.storage.base import ObjectNotFoundError, Storage, StorageUnavailableError
+from app.observability.tracing import span
 from app.parsers.base import ParseFailure, Parser
 from app.pipeline.errors import LeaseLostError, PermanentError, TransientError
 from app.pipeline.jobs import JobMessage
@@ -40,7 +41,8 @@ class ParseHandler:
 
     async def handle(self, job: JobMessage, doc: DocumentRecord, token: LeaseToken) -> None:
         try:
-            pdf = await self.storage.get(doc.object_key)
+            with span("storage.get", size_bytes=doc.size_bytes):
+                pdf = await self.storage.get(doc.object_key)
         except ObjectNotFoundError as exc:
             raise PermanentError("object_not_found", "the uploaded PDF is gone") from exc
         except StorageUnavailableError as exc:
@@ -51,7 +53,8 @@ class ParseHandler:
             raise PermanentError("checksum_mismatch", "stored object does not match the upload")
 
         try:
-            result = await self.parser.parse(pdf)
+            with span("parse", parser=self.parser.version):
+                result = await self.parser.parse(pdf)
         except ParseFailure as exc:
             raise PermanentError(exc.code, exc.message) from exc
 
@@ -62,14 +65,15 @@ class ParseHandler:
                 f"parsed content is {result_bytes} bytes; the limit is {self.max_result_bytes}",
             )
 
-        committed = await self.store.commit_parse(
-            job,
-            token,
-            pages=result.pages,
-            warnings=result.warnings,
-            parser_version=self.parser.version,
-            result_bytes=result_bytes,
-        )
+        with span("commit_parse", pages=len(result.pages), result_bytes=result_bytes):
+            committed = await self.store.commit_parse(
+                job,
+                token,
+                pages=result.pages,
+                warnings=result.warnings,
+                parser_version=self.parser.version,
+                result_bytes=result_bytes,
+            )
         if not committed:
             raise LeaseLostError(job.doc_id)
 
