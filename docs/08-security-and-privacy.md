@@ -87,7 +87,7 @@ Generated at container start by `infra/redis/entrypoint.sh`, from the passwords 
 
 | User | Permissions |
 |---|---|
-| `default` | Disabled |
+| `default` | All permissions, but a password nobody knows (the SHA-256 of 32 random bytes, new at each start, never stored), so no client can log in as it. It can't be disabled: Redis 7.4 replays the AOF's `MULTI`/`EXEC` blocks as the default user and re-checks ACLs at `EXEC`, and a disabled default user made every restart drop Lua script effects and `XREADGROUP` bookkeeping (found in M9; CI restarts Redis and checks the data survives) |
 | `healthcheck` | `PING` only, no password; used by the container health check |
 | `api`, `worker` | Separate passwords. Command categories `@read @write @stream @scripting @transaction @connection @keyspace`, minus `@dangerous` and `@admin`, plus `TIME` (only in `@fast`; Lua scripts read the clock from Redis). That removes `FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `KEYS`, `SHUTDOWN` and similar commands. Verified in M1 with a real Redis: `FLUSHALL` and `KEYS` return `NOPERM`; streams, scripts and data commands work. |
 

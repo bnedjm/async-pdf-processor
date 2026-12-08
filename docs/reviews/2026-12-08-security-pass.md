@@ -1,9 +1,11 @@
 # Security pass — 2026-12-08 (M9)
 
 Each control in [08](../08-security-and-privacy.md) checked against the code, tests and
-configuration, plus dependency scans. **Result: six gaps found and fixed, two accepted
-risks recorded.** Nothing found was exploitable for data access; the gaps were in
-accountability (audit), resilience (resource limits) and the supply-chain record.
+configuration, plus dependency scans. **Result: seven issues found and fixed, two accepted
+risks recorded.** Nothing found was exploitable for data access. The most serious, #7,
+was a data-loss bug found by the backup/restore rehearsal: the ACL hardening made every
+Redis restart drop most recent writes. The others were in accountability (audit),
+resilience (resource limits) and the supply chain.
 
 ## Scans
 
@@ -23,8 +25,9 @@ accountability (audit), resilience (resource limits) and the supply-chain record
 | 2 | Repudiation: the recorded IP | nginx *appended* to `X-Forwarded-For` and the API trusts all proxies on its internal network, so uvicorn used the leftmost entry: a value the client chooses. | The edge, the first hop, sets `X-Forwarded-For $remote_addr`. If a load balancer is ever put in front, use nginx's `real_ip` module with that balancer's address. | `infra/nginx/snippets/app.conf` |
 | 3 | Denial of service: resource limits | The production file (`compose.prod.yml`) set memory and CPU limits, but the default stack had none, and no container anywhere had a process limit. A runaway or fork-bombing process could take the host. | Memory and `pids` limits on every service in `docker-compose.yml`, as `deploy.resources.limits` so the production file's values override them; overridable from `.env` (docs/06). | `docker compose config` for both profiles in CI; the e2e job runs under the limits |
 | 4 | Supply chain: image scans and SBOM | The edge image (nginx + the UI bundle) was never scanned, and no SBOM was produced although docs/08 and docs/10 said so. | CI builds and scans both images and keeps a CycloneDX SBOM of each as the `sbom` artifact. | `.github/workflows/ci.yml`, job `image` |
-| 6 | Supply chain: the edge image | Once scanned (#4), the edge image showed fixable HIGH and CRITICAL CVEs: in curl, c-ares, brotli and busybox, and in **nginx 1.28.2** itself. The base, `nginxinc/nginx-unprivileged`, is archived: its tags stopped getting fixes in 2026-10, so rebuilding could never pick them up. | `nginx/nginx-unprivileged:1.30-alpine` (the maintained successor, stable line), `apk upgrade` at build time, and curl removed (the health check uses busybox `wget`). | trivy gate on the edge image in CI |
 | 5 | Supply chain: pins and updates | `redis:7.4-alpine` was a moving tag; Dependabot didn't cover the frontend's npm packages or the edge Dockerfile. | `redis:7.4.12-alpine`; Dependabot for `npm` and `infra/nginx`. | `docker-compose.yml`, `.github/dependabot.yml` |
+| 6 | Supply chain: the edge image | Once scanned (#4), the edge image showed fixable HIGH and CRITICAL CVEs: in curl, c-ares, brotli and busybox, and in **nginx 1.28.2** itself. The base, `nginxinc/nginx-unprivileged`, is archived: its tags stopped getting fixes in 2026-10, so rebuilding could never pick them up. | `nginx/nginx-unprivileged:1.30-alpine` (the maintained successor, stable line), `apk upgrade` at build time, and curl removed (the health check uses busybox `wget`). | trivy gate on the edge image in CI |
+| 7 | Redis ACLs: `default` user disabled | **Data loss on every Redis restart.** Redis 7.4 replays the AOF's `MULTI`/`EXEC` blocks as the `default` user and re-checks ACLs at `EXEC`. With that user disabled, every block holding commands it may not run was rejected (`NOPERM`) on load: the effects of our Lua scripts (state changes, leases, results) and `XREADGROUP`'s bookkeeping. A restart kept only what the last AOF rewrite had compacted. Found when the restore rehearsal's document came back 404, then reproduced with a plain restart and bisected in CI (ACL shape × workload, 10 cases). | The default user keeps all permissions behind a password nobody knows (SHA-256 of 32 random bytes, new at each start, never stored). On upgrade, the next restart replays the AOF correctly, recovering anything not yet lost. | CI e2e: a plain restart, then backup, volume loss and restore; each checks the document byte for byte and no `NOPERM` in the Redis log |
 
 The docs/08 text was also corrected where it described something slightly different
 from the code: the `Permissions-Policy` value, and which images are pinned exactly.

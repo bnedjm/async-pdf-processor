@@ -290,60 +290,7 @@ jobs:
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
-      - name: "diagnose (temporary): AOF transactions across a Redis 7.4 restart"
-        continue-on-error: true
-        shell: bash {0}
-        run: |
-          #!/usr/bin/env bash
-          # Temporary (M9): bisect AOF transaction loss across a restart: ACL shape x workload.
-          set +e
-          image=redis:7.4.12-alpine
-          rules=$(python3 -c "import yaml; print(yaml.safe_load(open('docker-compose.yml'))['services']['redis']['environment']['REDIS_ACL_API_RULES'])")
-          workload() {
-            case $1 in
-              tx_set) printf 'MULTI\nSET k 1\nEXEC\n' | cli ;;
-              lua_time) cli EVAL "local t = redis.call('TIME'); redis.call('HSET', KEYS[1], 'ts', t[1]); redis.call('PEXPIRE', KEYS[1], 600000); return 1" 1 k ;;
-              lua_xadd) cli EVAL "redis.call('XADD', KEYS[1], 'MAXLEN', '~', '100', '*', 'f', 'v'); return 1" 1 s ;;
-              readgroup) printf 'XGROUP CREATE st g $ MKSTREAM\nXADD st * f v\nXREADGROUP GROUP g c1 COUNT 1 STREAMS st >\n' | cli ;;
-              lua_xclaim) printf 'XGROUP CREATE st g $ MKSTREAM\nXADD st 1-1 f v\nXREADGROUP GROUP g c1 COUNT 1 STREAMS st >\n' | cli
-                          cli EVAL "return redis.call('XCLAIM', KEYS[1], 'g', 'c2', 0, '1-1')" 1 st ;;
-            esac
-          }
-          for acl in real default_allperms; do
-            for w in tx_set lua_time lua_xadd readgroup lua_xclaim; do
-              d=$(mktemp -d); mkdir -p "$d/data" "$d/acl"; chmod -R 777 "$d"
-              case $acl in
-                real) printf 'user default off\nuser healthcheck on nopass -@all +ping\nuser api on >pw %s\n' "$rules" > "$d/acl/users.acl" ;;
-                default_allperms) printf 'user default on #%s ~* &* +@all\nuser api on >pw %s\n' "$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)" "$rules" > "$d/acl/users.acl" ;;
-              esac
-              start() { docker run -d --name diag -v "$d/data:/data" -v "$d/acl:/tmp/redis" -v "$PWD/infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro" "$image" redis-server /usr/local/etc/redis/redis.conf >/dev/null; sleep 1.5; }
-              cli() { docker exec -i diag redis-cli --user api --pass pw --no-auth-warning "$@"; }
-              start
-              workload "$w" > /tmp/out.txt 2>&1
-              errs=$(grep -ci "err\|noperm" /tmp/out.txt)
-              sleep 1.2
-              before=$(cli dbsize)
-              docker stop diag >/dev/null; docker rm diag >/dev/null
-              start
-              after=$(cli dbsize)
-              echo "RESULT acl=$acl workload=$w client_errors=$errs keys_before=$before keys_after=$after noperm_on_load=$(docker logs diag 2>&1 | grep -c NOPERM)"
-              docker logs diag 2>&1 | grep -m1 NOPERM | cut -c1-200
-              docker rm -f diag >/dev/null
-            done
-          done
-          true
-      - name: "diagnose (temporary): does a plain Redis restart keep a completed document?"
-        continue-on-error: true
-        run: |
-          set -x
-          A="Authorization: Bearer ${API_KEY}"; E=http://localhost:8080/api/v1
-          doc=$(curl -fsS -H "$A" -F parser=pypdf -F files=@samples/latex-4-pages.pdf "$E/documents" | jq -r '.documents[0].id')
-          sleep 8; curl -s -H "$A" "$E/documents/$doc" | jq -r .status
-          docker compose restart redis; sleep 5; docker compose restart api worker; python3 scripts/compose_wait.py --timeout 120
-          echo "after restart: $(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/documents/$doc")"
-          docker compose logs redis | grep -c NOPERM || true
-          docker compose logs redis | grep -v CRITICAL | tail -40
-      - name: Redis backup and restore rehearsal (docs/runbooks/redis-backup-restore.md)
+      - name: Redis restart, backup and restore rehearsal (docs/runbooks/redis-backup-restore.md)
         run: |
           set -euxo pipefail
           trap 'echo "::error title=backup/restore rehearsal failed::line $LINENO: $BASH_COMMAND"' ERR
@@ -362,6 +309,16 @@ jobs:
           }
           kept=$(upload); wait_completed "$kept"
           curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/before.md
+          # A plain restart keeps everything (M9: with a disabled default user, Redis 7.4
+          # dropped the AOF's MULTI/EXEC blocks, i.e. every Lua script's effects, on load).
+          docker compose restart redis
+          docker compose up -d --no-deps --wait redis
+          for _ in $(seq 1 10); do  # the API reconnects on its own; allow it a moment
+            curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/restarted.md && break
+            sleep 1
+          done
+          cmp /tmp/before.md /tmp/restarted.md
+          test "$(docker compose logs redis | grep -c NOPERM)" = "0"
           mkdir -p /tmp/backups
           scripts/redis_backup.sh backup /tmp/backups/redis.tgz
           # Written after the backup: the restore must not bring it back.
