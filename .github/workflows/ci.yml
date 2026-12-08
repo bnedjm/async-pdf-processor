@@ -215,6 +215,7 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
       - name: observability profile (metrics, alerts, dashboard, traces)
+        timeout-minutes: 12
         env:
           COMPOSE_PROFILES: observability
           OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -227,7 +228,7 @@ jobs:
           python3 scripts/compose_wait.py --timeout 180
           # Prometheus scrapes the API and every worker
           for _ in $(seq 1 45); do
-            curl -fsS http://127.0.0.1:9090/api/v1/targets > /tmp/t.json || true
+            curl -fsS -m 20 http://127.0.0.1:9090/api/v1/targets > /tmp/t.json || true
             jq -e '[.data.activeTargets[] | select(.labels.job=="api" or .labels.job=="worker")]
               | (length >= 2) and all(.health == "up")' /tmp/t.json >/dev/null && break
             sleep 2
@@ -235,18 +236,18 @@ jobs:
           jq -c '[.data.activeTargets[] | {job: .labels.job, health, lastError}]' /tmp/t.json
           jq -e '[.data.activeTargets[] | select(.labels.job=="api" or .labels.job=="worker")]
             | (length >= 2) and all(.health == "up")' /tmp/t.json
-          curl -fsS http://127.0.0.1:9090/api/v1/rules | jq -e '[.data.groups[].rules[]] | length >= 10'
+          curl -fsS -m 20 http://127.0.0.1:9090/api/v1/rules | jq -e '[.data.groups[].rules[]] | length >= 10'
           # Grafana: dashboard provisioned and the Prometheus datasource works
-          curl -fsS http://127.0.0.1:3000/api/dashboards/uid/async-pdf-processor \
+          curl -fsS -m 20 http://127.0.0.1:3000/api/dashboards/uid/async-pdf-processor \
             | jq -e '.dashboard.panels | length > 20'
           # The anonymous Viewer queries Prometheus through Grafana's datasource proxy.
-          curl -fsS "http://127.0.0.1:3000/api/datasources/proxy/uid/prometheus/api/v1/query?query=up" \
+          curl -fsS -m 20 "http://127.0.0.1:3000/api/datasources/proxy/uid/prometheus/api/v1/query?query=up" \
             | jq -e '.status == "success" and (.data.result | length >= 2)'
           # A traced upload reaches Jaeger from both the API and the worker
           A="Authorization: Bearer ${API_KEY}"
           E=http://localhost:8080/api/v1
           for _ in $(seq 1 30); do
-            code=$(curl -s -o /tmp/up4.json -w '%{http_code}' -H "$A" -F parser=pypdf \
+            code=$(curl -s -m 60 -o /tmp/up4.json -w '%{http_code}' -H "$A" -F parser=pypdf \
               -F files=@samples/latex-4-pages.pdf "$E/documents")
             [ "$code" = "429" ] || break
             sleep 3
@@ -254,7 +255,7 @@ jobs:
           echo "upload: HTTP $code $(head -c 300 /tmp/up4.json)"
           test "$code" = "202"
           for _ in $(seq 1 45); do
-            curl -fsS http://127.0.0.1:16686/api/services > /tmp/svc.json || true
+            curl -fsS -m 20 http://127.0.0.1:16686/api/services > /tmp/svc.json || true
             jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' \
               /tmp/svc.json >/dev/null && break
             sleep 2
