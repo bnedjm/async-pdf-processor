@@ -290,6 +290,43 @@ jobs:
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - name: "diagnose (temporary): AOF transactions across a Redis 7.4 restart"
+        continue-on-error: true
+        run: |
+          #!/usr/bin/env bash
+          # Temporary (M9): do MULTI/EXEC and Lua effects survive a Redis 7.4 restart, per ACL shape?
+          set -uo pipefail
+          image=redis:7.4.12-alpine
+          for variant in default_off default_password; do
+            d=$(mktemp -d); chmod 777 "$d"
+            if [ "$variant" = default_off ]; then
+              echo "user default off" > "$d/users.acl"
+            else
+              echo "user default on #$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1) ~* &* +@all" > "$d/users.acl"
+            fi
+            echo "user app on >secret ~* &* +@all -@admin -@dangerous +time" >> "$d/users.acl"
+            printf 'dir /data\nappendonly yes\nappendfsync always\naclfile /data/users.acl\n' > "$d/r.conf"
+            run() { docker run -d --name diag -v "$d:/data" "$image" redis-server /data/r.conf >/dev/null; sleep 2; }
+            cli() { docker exec diag redis-cli --user app --pass secret --no-auth-warning "$@"; }
+            run
+            cli set plain 1 >/dev/null
+            printf 'MULTI\nSET in_tx 1\nEXEC\n' | docker exec -i diag redis-cli --user app --pass secret --no-auth-warning >/dev/null
+            cli eval "redis.call('set','from_lua','1')" 0 >/dev/null
+            docker stop diag >/dev/null; docker rm diag >/dev/null
+            run
+            echo "$variant: plain=$(cli exists plain) in_tx=$(cli exists in_tx) from_lua=$(cli exists from_lua) noperm_lines=$(docker logs diag 2>&1 | grep -c NOPERM)"
+            docker rm -f diag >/dev/null
+          done
+      - name: "diagnose (temporary): does a plain Redis restart keep a completed document?"
+        continue-on-error: true
+        run: |
+          set -x
+          A="Authorization: Bearer ${API_KEY}"; E=http://localhost:8080/api/v1
+          doc=$(curl -fsS -H "$A" -F parser=pypdf -F files=@samples/latex-4-pages.pdf "$E/documents" | jq -r '.documents[0].id')
+          sleep 8; curl -s -H "$A" "$E/documents/$doc" | jq -r .status
+          docker compose restart redis; sleep 5; docker compose restart api worker; python3 scripts/compose_wait.py --timeout 120
+          echo "after restart: $(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/documents/$doc")"
+          docker compose logs redis | grep -c NOPERM || true
       - name: Redis backup and restore rehearsal (docs/runbooks/redis-backup-restore.md)
         run: |
           set -euxo pipefail
