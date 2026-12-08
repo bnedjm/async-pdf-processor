@@ -18,6 +18,8 @@ The SDK's own retries stay off (its default): one retry policy, ours, owns the q
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import importlib
 import logging
 import random
 import re
@@ -26,7 +28,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-import httpx
 from google.genai import errors as genai_errors
 from google.genai import types
 
@@ -61,14 +62,12 @@ BLOCKED_FINISH = {
     types.FinishReason.IMAGE_PROHIBITED_CONTENT,
     types.FinishReason.MODEL_ARMOR,
 }
-# The SDK sends through httpx or its fork httpx2 depending on version/transport: map both.
-_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (httpx.TransportError,)
-try:
-    import httpx2
-
-    _TRANSPORT_ERRORS = (*_TRANSPORT_ERRORS, httpx2.TransportError)
-except ImportError:  # pragma: no cover - older SDKs
-    pass
+# The SDK sends through httpx or its fork httpx2 depending on version and transport, and
+# only one of them may be installed at runtime: map whichever is present.
+_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = ()
+for _module in ("httpx", "httpx2"):
+    with contextlib.suppress(ImportError):  # depends on the installed SDK
+        _TRANSPORT_ERRORS = (*_TRANSPORT_ERRORS, importlib.import_module(_module).TransportError)
 BACKOFF_BASE = 2.0
 BACKOFF_CAP = 60.0
 
@@ -181,6 +180,8 @@ class GeminiClient:
         return types.GenerateContentConfig(
             system_instruction=system_instruction,
             max_output_tokens=max_output_tokens,
+            # No tools are passed; also silences the SDK's per-call "AFC is enabled" log.
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             thinking_config=types.ThinkingConfig(
                 thinking_level=types.ThinkingLevel(self.settings.gemini_thinking_level.upper())
             ),
