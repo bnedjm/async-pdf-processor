@@ -2,7 +2,7 @@
 
 An asynchronous PDF processing service. Users upload PDFs, choose a parser (**PyPDF** for plain text or **Gemini 3.1 Flash-Lite** for Markdown), and get back the content of every page plus a summary of each file. It's built with FastAPI, Redis Streams, SeaweedFS (S3) and Docker Compose, with a React frontend.
 
-> **Status:** M3 is done: uploaded PDFs are parsed with **PyPDF** by the worker, in sandboxed processes, and reach `completed` with per-page text. Summaries arrive in M5, so documents finish with `summary_error: summarizer_unavailable` for now. Gemini parsing arrives in M6. See the [implementation plan](docs/07-implementation-plan.md).
+> **Status:** M5 is done: PDFs are parsed with **PyPDF** in sandboxed processes, survive worker crashes (M4), and get a **Gemini summary** when a key is configured ([runbook](docs/runbooks/gemini.md)); without one they finish with `summary_error: summarizer_unavailable`. The **Gemini parser** arrives in M6. See the [implementation plan](docs/07-implementation-plan.md).
 
 > **Data notice:** this project currently uses the **free tier** of the Gemini API. Google may use content sent to the free tier to improve its products, and human reviewers may read it. **Only upload public or non-sensitive documents.** See [ADR-0010](docs/adr/0010-llm-data-handling-policy.md).
 
@@ -17,7 +17,7 @@ An asynchronous PDF processing service. Users upload PDFs, choose a parser (**Py
    python3 scripts/init_secrets.py
    ```
 
-2. Optional: put your Gemini API key in `secrets/gemini_api_key` (needed from M5 on).
+2. Optional, for summaries: put your Gemini API key in `secrets/gemini_api_key` and set `GEMINI_RPM`/`TPM`/`RPD` to your AI Studio limits ([runbook](docs/runbooks/gemini.md)).
 
 3. Start the stack and wait until every service is healthy:
 
@@ -32,7 +32,7 @@ An asynchronous PDF processing service. Users upload PDFs, choose a parser (**Py
    scripts/demo.sh
    ```
 
-   Other files or the Gemini parser: `scripts/demo.sh -p gemini samples/latex-4-pages.pdf`.
+   Other files: `scripts/demo.sh samples/latex-4-pages.pdf` (the Gemini parser, `-p gemini`, arrives in M6).
 
 | What | Where |
 |---|---|

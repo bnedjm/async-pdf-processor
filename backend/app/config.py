@@ -42,6 +42,10 @@ class GeminiBackend(StrEnum):
     VERTEX = "vertex"
 
 
+# Flipped by M6 when the parse_gemini lane gets its handler.
+GEMINI_PARSE_LANE_IMPLEMENTED = False
+
+
 class GeminiBilling(StrEnum):
     UNPAID = "unpaid"
     PAID = "paid"
@@ -169,6 +173,10 @@ class Settings(BaseSettings):
     cb_failure_threshold: int = Field(default=5, ge=1)
     cb_open_seconds: int = Field(default=60, ge=1)
     summary_single_pass_max_tokens: int = Field(default=100_000, ge=1000)
+    summary_map_chunk_tokens: int = Field(default=50_000, ge=1000)
+    summary_max_output_tokens: int = Field(default=2048, ge=128)
+    gemini_thinking_level: str = Field(default="minimal", pattern="^(minimal|low|medium|high)$")
+    llm_max_wait_seconds: int = Field(default=60, ge=1)
     llm_allow_unpaid_in_production: bool = False
 
     @classmethod
@@ -203,6 +211,12 @@ class Settings(BaseSettings):
         if self.gemini_backend is GeminiBackend.VERTEX:
             return bool(self.vertex_project)
         return self.gemini_api_key is not None and bool(self.gemini_api_key.get_secret_value())
+
+    @property
+    def gemini_parser_available(self) -> bool:
+        """The Gemini parse lane needs an LLM *and* its handler (M6). Until then uploads
+        with parser=gemini are refused instead of waiting forever in the stream."""
+        return self.llm_configured and GEMINI_PARSE_LANE_IMPLEMENTED
 
     @property
     def llm_unpaid(self) -> bool:

@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -27,6 +28,7 @@ from app.observability.metrics import (
     LANE_INFLIGHT,
     LANE_JOB_DURATION,
     LANE_JOBS,
+    LANE_PAUSED,
     LANE_QUEUE_WAIT,
     LEASE_LOST,
     RECLAIMED,
@@ -67,6 +69,7 @@ class LaneRunner:
         sandbox_kills_before_fail: int,
         max_deliveries: int = 3,
         claim_idle_ms: int = 60_000,
+        pause: Callable[[], Awaitable[float]] | None = None,
     ) -> None:
         self.lane = lane
         self.handler = handler
@@ -80,6 +83,8 @@ class LaneRunner:
         self.sandbox_kills_before_fail = sandbox_kills_before_fail
         self.max_deliveries = max_deliveries
         self.claim_idle_ms = claim_idle_ms
+        # Seconds this lane should stop fetching (e.g. the LLM circuit is open); 0 = run.
+        self.pause = pause
         self.inflight: dict[str, InFlight] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._slot_freed = asyncio.Event()
@@ -88,6 +93,8 @@ class LaneRunner:
     async def run(self, stop: asyncio.Event) -> None:
         stream = self.keys.stream(self.lane)
         while not stop.is_set():
+            if await self._paused():
+                continue
             free = self.concurrency - len(self._tasks)
             if free <= 0:
                 self._slot_freed.clear()
@@ -112,6 +119,22 @@ class LaneRunner:
             for _stream, messages in batches:
                 for message_id, fields in messages:
                     self._spawn(str(message_id), dict(fields))
+
+    async def _paused(self) -> bool:
+        """While paused, wait (at most 5 s at a time) instead of reading. In-flight jobs
+        continue and their leases keep being renewed."""
+        if self.pause is None:
+            return False
+        try:
+            wait = await self.pause()
+        except Exception:
+            logger.exception("pause check failed; reading anyway", extra={"lane": self.lane.value})
+            return False
+        LANE_PAUSED.labels(lane=self.lane.value).set(1 if wait > 0 else 0)
+        if wait > 0:
+            await asyncio.sleep(min(wait, 5.0))
+            return True
+        return False
 
     def _spawn(
         self, message_id: str, fields: dict[str, Any], *, exhausted_deliveries: int | None = None
@@ -267,6 +290,8 @@ class LaneRunner:
         free = self.concurrency - len(self._tasks)
         if free <= 0:
             return 0
+        if self.pause is not None and await self.pause() > 0:
+            return 0  # don't burn deliveries while the provider is unavailable
         claimed = 0
         candidates = await self.store.idle_pending(self.lane, self.claim_idle_ms, count=50)
         for row in candidates:

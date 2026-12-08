@@ -113,7 +113,11 @@ In production the process won't start if any of these is true:
 | `GEMINI_TIMEOUT_SECONDS` | `120` | Per request |
 | `LLM_MAX_RETRIES` | `4` | |
 | `CB_FAILURE_THRESHOLD` / `CB_OPEN_SECONDS` | `5` / `60` | |
-| `SUMMARY_SINGLE_PASS_MAX_TOKENS` | `100000` | |
+| `SUMMARY_SINGLE_PASS_MAX_TOKENS` | `100000` | Estimated input above this → map-reduce |
+| `SUMMARY_MAP_CHUNK_TOKENS` | `50000` | Size of each map part (estimated, consecutive pages) |
+| `SUMMARY_MAX_OUTPUT_TOKENS` | `2048` | Per summary call |
+| `GEMINI_THINKING_LEVEL` | `minimal` | `minimal` \| `low` \| `medium` \| `high`. Temperature is left at the provider default (Google recommends 1.0 for Gemini 3) |
+| `LLM_MAX_WAIT_SECONDS` | `60` | Longest a job waits in place for the quota, an open circuit or a provider `RetryInfo` delay. Longer → the circuit opens (for provider delays) and the job is released to wait in the stream |
 | `LLM_ALLOW_UNPAID_IN_PRODUCTION` | `false` | Explicit override, logged |
 
 ## Process-level variables (set by the image or entrypoint)

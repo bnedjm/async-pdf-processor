@@ -293,11 +293,15 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
 }
 ```
 
+- `parsers[].available` / `reason`: the Gemini parser needs an LLM backend **and** the `parse_gemini` lane (M6). Until M6 it reports `"reason": "Gemini parse lane not implemented yet (M6)"`, and uploads with `parser=gemini` get `422 parser_unavailable`, so documents never wait in a lane no worker consumes.
+- `llm.available`: an LLM backend is configured (summaries use it from M5).
+- `llm.circuit`: `closed`, `open` (summaries wait) or `half_open` (one probe request in flight).
+
 ## Admin endpoints
 
 All three need the `admin` scope (`403 forbidden` otherwise).
 
-- **`GET /admin/queues`:** for each lane, the stream length, pending count, group `lag` (Redis 7), age of the oldest pending job, consumers with their idle times, plus the dead-letter length and the circuit state (`closed` until the breaker arrives in M5).
+- **`GET /admin/queues`:** for each lane, the stream length, pending count, group `lag` (Redis 7), age of the oldest pending job, consumers with their idle times, plus the dead-letter length and the LLM circuit state (`closed`, `open` or `half_open`).
 
   ```json
   {"lanes": [{"lane": "parse_pypdf", "stream": "stream:parse:pypdf", "length": 12, "pending": 1,

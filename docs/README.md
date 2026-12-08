@@ -16,7 +16,7 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | 10 | [Testing & delivery](10-testing-and-delivery.md) | Test strategy, quality gates, CI/CD |
 | — | [Design review 2026-12-07](reviews/2026-12-07-principal-design-review.md) | Principal review of v1 and how each finding was resolved |
 | — | [M1 retrospective](reviews/2026-12-07-m1-retrospective.md) | What shipped, issues found, lessons and process changes, carried-forward items |
-| — | [Runbooks](runbooks/) | [Local development stack](runbooks/local-development.md), [dead letters and stuck jobs](runbooks/dead-letters.md); more operational runbooks follow in M7 |
+| — | [Runbooks](runbooks/) | [Local development stack](runbooks/local-development.md), [dead letters and stuck jobs](runbooks/dead-letters.md), [Gemini summaries](runbooks/gemini.md); more operational runbooks follow in M7 |
 
 ## Architecture decision records
 

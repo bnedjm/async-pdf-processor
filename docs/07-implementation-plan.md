@@ -157,7 +157,23 @@
 - Deleting mid-parse → status `cancelled`, then erased, and the worker aborts.
 - A job artificially dropped → the reconciler re-drives it.
 
-## M5 — LLM platform & summarize lane
+## M5 — LLM platform & summarize lane ✅ (PR, 2026-12-08)
+
+> **Implementation notes:**
+> - **Exit criteria:**
+>   - Fake-client tests (`tests/integration/test_llm.py`, `test_summarizer.py`) run against real Redis with a fake provider returning real SDK types: 429 with `RetryInfo` then success; the circuit opening after the threshold, the lane pausing (not even reading), the half-open probe (exactly one of three callers gets it) and closing; two workers with three tasks each never exceeding RPM or TPM together (randomised costs, three seeds); the map-reduce split covering every page once, in order, within budget; `SAFETY` → `llm_blocked`.
+>   - **Live smoke test** (`tests/live/test_gemini_live.py`, marker `live`, excluded by default): summarises the 4-page public sample with the real API. Run locally with `GEMINI_API_KEY=... uv run pytest -m live tests/live`, or nightly via `.github/workflows/live.yml` once the repository secret `GEMINI_API_KEY` exists. **Not run yet:** this sandbox can't reach Google.
+> - **Found while testing:**
+>   - The reduce step recursed forever when two part summaries were together larger than the single-pass limit. Two summaries are now always combined directly.
+>   - The SDK (3.7) sends through `httpx2`, not `httpx`, so network errors slipped past the transient mapping. Both are mapped now.
+> - **Changed from the plan:**
+>   - Temperature stays at the provider default (Google's Gemini 3 guidance), not 0.
+>   - The retry loop is hand-written instead of `tenacity` (see 05 §8.4).
+>   - Prompts live in `app/llm/prompts/`, so they ship inside the package.
+>   - With a key configured, the Gemini **parser** is still refused (`422`) until M6, so uploads can't wait in an unconsumed lane.
+> - **Additions:** `LLM_MAX_WAIT_SECONDS`, `GEMINI_THINKING_LEVEL`, `SUMMARY_MAP_CHUNK_TOKENS`, `SUMMARY_MAX_OUTPUT_TOKENS`; metrics `llm_*` and `lane_paused`; LLM lanes stop reclaiming while the circuit is open; `scripts/demo.sh` shows status counts.
+> - **Set before relying on it:** `GEMINI_RPM` / `GEMINI_TPM` / `GEMINI_RPD` to the limits AI Studio shows for your project (`docs/runbooks/gemini.md`).
+
 
 **Deliverables:**
 

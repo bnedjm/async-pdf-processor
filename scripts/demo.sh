@@ -74,7 +74,7 @@ echo "uploaded $# file(s) with parser=$PARSER -> batch $batch"
 deadline=$(( $(date +%s) + TIMEOUT ))
 while :; do
   batch_json="$(curl -s -H "$AUTH" "$API_BASE/batches/$batch")"
-  summary="$(echo "$batch_json" | json '" ".join(x["status"] for x in d["documents"])')"
+  summary="$(echo "$batch_json" | json '" · ".join(s + " " + str(n) + ("/" + str(len(d["documents"])) if s == "completed" else "") for s, n in ((s, sum(x["status"] == s for x in d["documents"])) for s in ("completed", "summarizing", "parsing", "queued", "failed", "cancelled")) if n)')"
   printf "\r  %-70s" "$summary"
   if echo "$batch_json" | json 'all(x["status"] in ("completed","failed","cancelled") for x in d["documents"])' \
      | grep -q True; then

@@ -1,0 +1,64 @@
+name: live (Gemini)
+
+# Nightly smoke test against the real Gemini API (M5 exit criterion).
+# Needs the repository secret GEMINI_API_KEY; without it the job is a no-op.
+# Sends one public sample (samples/latex-4-pages.pdf) only (ADR-0010).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model id (empty = the configured default)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-gemini
+  cancel-in-progress: false
+
+jobs:
+  gemini:
+    name: gemini · live summary smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ inputs.model }}
+    steps:
+      - name: Skip without a key
+        id: key
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::notice::GEMINI_API_KEY secret not set; skipping the live test"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7.0.1
+        if: steps.key.outputs.present == 'true'
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: steps.key.outputs.present == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --frozen
+        if: steps.key.outputs.present == 'true'
+      - name: pytest -m live
+        if: steps.key.outputs.present == 'true'
+        run: uv run pytest -m live -q -s -p no:cacheprovider tests/live

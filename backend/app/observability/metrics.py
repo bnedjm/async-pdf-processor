@@ -71,3 +71,36 @@ RETENTION_OVERDUE = Gauge(
     "object_retention_overdue_seconds", "Age past retention of the oldest unswept object"
 )
 IS_LEADER = Gauge("maintenance_leader", "1 if this worker runs the maintenance jobs")
+
+# --- LLM platform (M5) ---------------------------------------------------------------
+LLM_REQUESTS = Counter(
+    "llm_requests_total",
+    "LLM calls by purpose and outcome",
+    ["provider", "purpose", "outcome"],
+)
+LLM_TOKENS = Counter("llm_tokens_total", "Tokens reported by the provider", ["provider", "kind"])
+LLM_LATENCY = Histogram(
+    "llm_request_duration_seconds",
+    "LLM call latency",
+    ["provider", "purpose"],
+    buckets=(0.25, 0.5, 1, 2, 4, 8, 15, 30, 60, 120),
+)
+LLM_QUOTA_WAIT = Histogram(
+    "llm_quota_wait_seconds",
+    "Time spent waiting for the shared RPM/TPM quota",
+    ["provider"],
+    buckets=(0, 0.1, 0.5, 1, 2, 5, 10, 30, 60),
+)
+LLM_TOKEN_ESTIMATE_ERROR = Histogram(
+    "llm_token_estimate_ratio",
+    "Actual / estimated input tokens (estimate quality)",
+    ["provider"],
+    buckets=(0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4),
+)
+CIRCUIT_STATE = Gauge(
+    "llm_circuit_state",
+    "0 closed, 1 half-open, 2 open",
+    ["provider"],
+    multiprocess_mode="max",
+)
+LANE_PAUSED = Gauge("lane_paused", "1 while a lane stops reading (circuit open)", ["lane"])

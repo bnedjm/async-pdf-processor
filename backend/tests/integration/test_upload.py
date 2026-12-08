@@ -186,9 +186,25 @@ async def test_one_bad_file_rejects_whole_request(
     assert not (tmp_path / "objects").exists() or not any((tmp_path / "objects").rglob("*.pdf"))
 
 
-async def test_gemini_lane_when_llm_configured(
+async def test_gemini_parser_refused_until_its_lane_exists(
     redis_client: Redis, make_settings: Callable[..., Settings], key_prefix: str
 ) -> None:
+    async with running_app(make_settings, gemini_api_key="test-key") as (_app, client):
+        resp = await client.post(
+            "/api/v1/documents", data={"parser": "gemini"}, files=files_part(("a.pdf", PDF_A))
+        )
+    assert resp.status_code == 422
+    assert "M6" in resp.json()["detail"]
+    assert await redis_client.xlen(f"{key_prefix}stream:parse:gemini") == 0
+
+
+async def test_gemini_lane_when_llm_configured(
+    redis_client: Redis,
+    make_settings: Callable[..., Settings],
+    key_prefix: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.config.GEMINI_PARSE_LANE_IMPLEMENTED", True)
     async with running_app(make_settings, gemini_api_key="test-key") as (_app, client):
         resp = await client.post(
             "/api/v1/documents", data={"parser": "gemini"}, files=files_part(("a.pdf", PDF_A))

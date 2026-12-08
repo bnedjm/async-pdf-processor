@@ -22,10 +22,11 @@ Redis holds the queue, state, results and coordination data. Object storage hold
 | `stream:dead` | stream | `MAXLEN ~ 10000` | Dead-lettered jobs, all lanes |
 | `lease:{doc_id}` | string | `LEASE_TTL_MS` | `"{consumer}|{fence}"`: who currently owns the document |
 | `idem:{principal}:{key}` | hash | 24 h | `state` (`pending` \| `done`), `fingerprint`, `response` |
-| `rl:gemini:rpm` / `rl:gemini:tpm` | hash | 120 s | Token buckets: `tokens`, `ts` |
-| `rl:gemini:rpd:{yyyymmdd_PT}` | string | 48 h | Requests today (Pacific-time day) |
+| `rl:gemini:rpm` / `rl:gemini:tpm` | hash | 10 min | Token buckets: `tokens`, `ts`. Capacity = the per-minute limit, refilled continuously. TPM may go negative after usage reconciliation (debt) |
+| `rl:gemini:rpd:{YYYY-MM-DD in America/Los_Angeles}` | string | 48 h | Requests sent today (Pacific-time day); `GEMINI_RPD=0` disables the counter |
 | `rl:api:{principal}` | hash | 120 s | Upload token bucket |
-| `cb:gemini` | hash | none | Circuit breaker: `state`, `opened_until_ms`, `consecutive_failures` |
+| `cb:gemini` | hash | none | Circuit breaker: `state` (`closed`/`open`), `failures` (consecutive), `opened_until` (ms), `opened_at`, `reason`. Half-open is derived: `open` with `opened_until` in the past |
+| `cb:gemini:probe` | string | `GEMINI_TIMEOUT_SECONDS` + 30 s | Half-open probe owner (consumer name), `SET NX PX` |
 | `leader:maintenance` | string | `LEADER_TTL_MS` (30 s) | Leader election for the reconciler, sweeper and consumer cleanup |
 | `worker:{consumer}:alive` | string | 30 s | Worker liveness, used by health checks and admin views |
 
@@ -132,7 +133,10 @@ The scripts live in `app/infra/redis/lua/*.lua` and are loaded at startup with `
 | `fail_document` | Checks the token, or the reclaimer's exclusive claim. Status → `failed` with error fields, `XADD stream:dead`, `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`. |
 | `release_lease` | If the token matches, `DEL lease`. The job stays unacked, so it is redelivered later (used for transient-failure exhaustion and deadlines). |
 | `cancel_document` | Always `DEL lease` and `ZREM idx:inflight`. If the document isn't terminal: status → `cancelled`, `finished_at`, `XADD` a `cancelled` event. Returns 0 (missing), 1 (cancelled), 2 (already terminal). The API then erases the data keys, appends a `deleted` event and deletes the object. |
-| `token_bucket_take` | Refill from Redis `TIME`, take n tokens or return the wait in ms; returns `{allowed, remaining, wait_ms}`. Used for API upload limits (M2) and the RPM/TPM buckets (M5). Needs `+time` in the Redis ACL (`TIME` is only in `@fast`). |
+| `token_bucket_take` | Refill from Redis `TIME`, take n tokens or return the wait in ms; returns `{allowed, remaining, wait_ms}`. Used for API upload limits. Needs `+time` in the Redis ACL (`TIME` is only in `@fast`). |
+| `llm_quota_take` | RPM bucket, TPM bucket and the RPD counter in one step: grants only if all three allow, otherwise returns the wait (or `2` = daily limit reached), so a refused request never consumes one limit. Time from `TIME`. |
+| `llm_tokens_adjust` | Reconciles TPM with the provider's reported input tokens (credit or debit, clamped to ±capacity). |
+| `circuit_breaker` | `check` / `peek` / `success` / `failure` / `open` on `cb:gemini` and its probe key; returns `{allowed, wait_ms, state}`. |
 | `leader_acquire_renew` | `leader:maintenance`: `PEXPIRE` when the caller already holds it, `SET PX` when free, else 0. |
 | `reconcile_document` | For one `idx:inflight` member: `missing` / `terminal` → `ZREM`; lease held → `leased`; otherwise `XADD` to the lane matching the status (with `reconciled=1`) and refresh the score from `TIME` → `requeued:<lane>`. |
 | `replay_dead_letter` | Checks the entry, the document (exists, not cancelled, same `doc_id`) and the lease, then resets the status, `XADD`s the job and an event, `ZADD`s `idx:inflight` and `XDEL`s the entry. Returns `not_found`, `not_replayable`, `busy` or `replayed:<lane>`. |

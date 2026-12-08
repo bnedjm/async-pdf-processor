@@ -178,7 +178,7 @@ See [ADR-0003](adr/0003-gemini-chunked-structured-parsing.md).
 2. **Call** for each chunk (up to `GEMINI_CHUNK_CONCURRENCY` = 2 in parallel, all through the shared limiter):
    - `generate_content`, passing the chunk as `Part.from_bytes(application/pdf)` and the versioned prompt `prompts/parse_v1.md`.
    - `response_mime_type=application/json` with a `response_json_schema` of `{pages:[{page_number:int, markdown:str}]}`.
-   - Temperature 0, the lowest thinking level, `max_output_tokens` sized to the chunk, and `GEMINI_TIMEOUT_SECONDS` per request.
+   - The default temperature (Google recommends 1.0 for Gemini 3; lower values can cause looping, see §8.4), `GEMINI_THINKING_LEVEL`, `max_output_tokens` sized to the chunk, and `GEMINI_TIMEOUT_SECONDS` per request.
 3. **Check `finish_reason`:**
 
    | `finish_reason` | Action |
@@ -232,6 +232,22 @@ Gemini limits are per **project** and measured in RPM, input TPM and RPD; RPD re
 
 While the circuit is open, the `parse_gemini` and `summarize` readers stop fetching. In-flight jobs keep renewing their leases and wait (bounded by the deadline). Pending work therefore **waits instead of failing**. `/parsers` reports the circuit state.
 
+### 8.4 As implemented (M5)
+
+- **Module layout:** `app/llm/` holds `client.py` (`GeminiClient`), `quota.py`, `circuit.py`, `errors.py` and versioned `prompts/`. The provider is reached through the SDK's `client.aio.models` only; tests replace it with a fake returning real SDK response types.
+- **Generation config:** temperature is **left at the default**. The original plan said 0, but Google's Gemini 3 guide strongly recommends 1.0 and warns that lower values can cause looping. `thinking_level` is set explicitly (`GEMINI_THINKING_LEVEL`, default `minimal`) because Google's docs disagree about the default.
+- **Retries:** a small explicit loop instead of `tenacity`, so the circuit, the quota and the retry decision share one code path. The SDK's own retries stay off (its default).
+  - `RetryInfo` delay ≤ `LLM_MAX_WAIT_SECONDS` → sleep that long (plus jitter) and retry.
+  - Longer → the circuit opens for that delay and the job is released (`CircuitOpenError`, transient).
+  - A 429 for a per-day quota (`QuotaFailure` id containing `PerDay`), or the local RPD counter reaching `GEMINI_RPD` → the circuit opens until the next Pacific midnight.
+  - Otherwise exponential backoff with full jitter (base 2 s, cap 60 s), up to `LLM_MAX_RETRIES`.
+- **Error mapping:** 429 → rate limited; 5xx, 408, timeouts and network errors (`httpx` and the SDK's `httpx2`) → transient; 401/403/404 → configuration error (transient for the document, counts towards the circuit, logged as an error); 400 → `llm_bad_request` (permanent). Finish reasons `SAFETY`, `PROHIBITED_CONTENT`, `BLOCKLIST`, `SPII`, `RECITATION`, image-safety reasons and `MODEL_ARMOR`, or a prompt `block_reason` → `llm_blocked`. `MAX_TOKENS` keeps the text (logged as truncated). An empty answer → transient. Thought parts are dropped.
+- **Circuit:** one Lua script (`circuit_breaker`). A blocked or invalid request counts as a *success* for the circuit: the provider is healthy, the input is the problem. The half-open probe is owned by one consumer (`SET NX PX`, TTL `GEMINI_TIMEOUT_SECONDS` + 30 s), so after a provider outage exactly one request tests the water. Readers use `peek` (never take the probe).
+- **Pausing:** LLM lanes stop **reading and reclaiming** while the circuit is open (metric `lane_paused`). Reclaiming is paused too, so jobs don't use up their `MAX_DELIVERIES` during an outage.
+- **Quota:** `llm_quota_take` takes RPM, TPM and RPD together. Waiting is bounded by `LLM_MAX_WAIT_SECONDS`, then the job is released. Reconciliation can leave TPM negative (debt), which later requests wait out.
+- **Data policy:** enforced at startup by `Settings` (ADR-0010). The worker logs the unpaid-tier notice when it starts with an unpaid AI Studio key.
+- **Gemini parser gate:** until the `parse_gemini` handler exists (M6), `GEMINI_PARSE_LANE_IMPLEMENTED = False` makes the API refuse `parser=gemini` (`422`) even with a key, instead of queueing jobs no worker reads.
+
 ## 9. Summarisation (`summarize` lane)
 
 - **Model:** `GEMINI_MODEL`. **Prompt:** `prompts/summary_v1.md`. The output is Markdown: a 2–4 sentence overview followed by 3–7 key-fact bullets, in the document's language, using only claims found in the document.
@@ -248,7 +264,13 @@ While the circuit is open, the `parse_gemini` and `summarize` readers stop fetch
   | Content blocked by the model | `llm_blocked` | completed |
   | Transient failures exhausted | none yet: the lease is released and the job redelivered; after `MAX_DELIVERIES`, `llm_unavailable` | completed |
 
-  A summary problem never fails the document: its pages stay available.
+  A summary problem never fails the document: its pages stay available. An invalid request (`400`) completes with `summary_error = llm_bad_request`.
+
+- **As implemented (M5):**
+  - **Input:** the stored page texts, each prefixed `[page n]`; empty pages are skipped. Wrapped in `<document>` tags; the system instruction (`prompts/summary_v1.md`, version `summary/v1`) says the content is untrusted.
+  - **Estimate:** characters / 3 + 400 tokens of prompt overhead (conservative; corrected by the provider's usage, see `llm_token_estimate_ratio`).
+  - **Map-reduce:** consecutive pages are grouped into parts of about `SUMMARY_MAP_CHUNK_TOKENS`; one oversized page is cut into several parts. Map calls run with `GEMINI_CHUNK_CONCURRENCY` in parallel and keep page references. If the part summaries don't fit in one reduce call, each half is reduced first, then the two halves are combined.
+  - **Recorded:** `model` and `prompt_version` on the document (not set for `no_extractable_text`, which makes no call).
 
 ## 10. Error taxonomy
 
