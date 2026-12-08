@@ -6,7 +6,8 @@
 
 name: async-pdf-processor
 
-# Every service also has mem_limit and pids_limit (docs/08 §2, Denial of service).
+# Every service also has memory and pids limits (deploy.resources.limits, so that
+# compose.prod.yml can override them; docs/08 §2, Denial of service).
 x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
@@ -53,8 +54,7 @@ services:
   redis:
     <<: *hardening
     # Memory: maxmemory 512mb, plus copy-on-write headroom for AOF rewrites and RDB saves.
-    mem_limit: ${REDIS_MEMORY_LIMIT:-1g}
-    pids_limit: 128
+    deploy: { resources: { limits: { memory: "${REDIS_MEMORY_LIMIT:-1g}", pids: 128 } } }
     image: redis:7.4.12-alpine
     user: redis
     entrypoint: ["/bin/sh", "/opt/redis/entrypoint.sh"]
@@ -83,8 +83,7 @@ services:
 
   storage:
     <<: *hardening
-    mem_limit: ${STORAGE_MEMORY_LIMIT:-1g}
-    pids_limit: 512
+    deploy: { resources: { limits: { memory: "${STORAGE_MEMORY_LIMIT:-1g}", pids: 512 } } }
     image: chrislusf/seaweedfs:4.52
     # The image's own entrypoint drops to the non-root owner of /data; ours runs as
     # that user directly (no capabilities needed).
@@ -113,8 +112,7 @@ services:
       start_period: 15s
 
   storage-init:
-    mem_limit: 128m
-    pids_limit: 64
+    deploy: { resources: { limits: { memory: 128m, pids: 64 } } }
     image: chrislusf/seaweedfs:4.52
     read_only: true
     cap_drop: [ALL]
@@ -135,8 +133,7 @@ services:
 
   api:
     <<: *hardening
-    mem_limit: ${API_MEMORY_LIMIT:-1g}
-    pids_limit: 256
+    deploy: { resources: { limits: { memory: "${API_MEMORY_LIMIT:-1g}", pids: 256 } } }
     build: { context: ./backend }
     image: async-pdf-processor:${IMAGE_TAG:-dev}
     pull_policy: build
@@ -170,8 +167,7 @@ services:
   worker:
     <<: *hardening
     # Memory: SANDBOX_WORKERS (2) x SANDBOX_MEMORY_MB (768) x 2 PDF-parsing lanes + 256 MB (docs/09 §4); size it with those settings.
-    mem_limit: ${WORKER_MEMORY_LIMIT:-3584m}
-    pids_limit: 512
+    deploy: { resources: { limits: { memory: "${WORKER_MEMORY_LIMIT:-3584m}", pids: 512 } } }
     # Same build as `api` (identical context, so the second build is fully cached).
     # Without its own `build:`, Compose may try to pull this local-only tag.
     build: { context: ./backend }
@@ -202,8 +198,7 @@ services:
 
   edge:
     <<: *hardening
-    mem_limit: ${EDGE_MEMORY_LIMIT:-256m}
-    pids_limit: 128
+    deploy: { resources: { limits: { memory: "${EDGE_MEMORY_LIMIT:-256m}", pids: 128 } } }
     # nginx with the frontend build inside (infra/nginx/Dockerfile).
     build:
       context: .
@@ -233,8 +228,7 @@ services:
   # --- observability profile (docs/09): `docker compose --profile observability up -d`
   prometheus:
     <<: *observability
-    mem_limit: 1g
-    pids_limit: 256
+    deploy: { resources: { limits: { memory: 1g, pids: 256 } } }
     image: prom/prometheus:v3.15.1
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -254,8 +248,7 @@ services:
 
   grafana:
     <<: *observability
-    mem_limit: 512m
-    pids_limit: 256
+    deploy: { resources: { limits: { memory: 512m, pids: 256 } } }
     image: grafana/grafana:13.3.1
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
@@ -282,8 +275,7 @@ services:
 
   jaeger:
     <<: *observability
-    mem_limit: 1g
-    pids_limit: 256
+    deploy: { resources: { limits: { memory: 1g, pids: 256 } } }
     image: jaegertracing/jaeger:2.22.0
     ports: ["127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"]
     networks: [public, app, data, observability]
