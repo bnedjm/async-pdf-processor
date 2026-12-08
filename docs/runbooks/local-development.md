@@ -44,6 +44,8 @@ storage (healthy: master + filer + S3 port) ─┬─> storage-init (exits 0) �
 
 ## Useful commands
 
+**Web app:** http://localhost:8080 (built into the edge image; `docker compose up -d --build edge` after frontend changes). For live reloading while you work on the UI: `cd frontend && npm ci && npm run dev`, then http://localhost:5173 (it proxies `/api` to the edge on :8080).
+
 **End-to-end smoke test:** `scripts/demo.sh` creates a key, waits for the API, uploads the two sample PDFs, polls the batch and prints the results (`-p pypdf` by default; environment `API_BASE`, `API_KEY`, `KEYS_FILE`, `TIMEOUT`).
 
 **Queues and dead letters:** see [dead-letters.md](dead-letters.md).

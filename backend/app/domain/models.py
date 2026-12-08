@@ -284,6 +284,16 @@ class LlmInfo(BaseModel):
     data_notice: str
 
 
+class UploadLimits(BaseModel):
+    """What the server enforces on uploads, so clients can check before sending."""
+
+    max_file_bytes: int
+    max_files: int
+    max_request_bytes: int
+    max_pages: int
+
+
 class ParsersOut(BaseModel):
     parsers: list[ParserInfo]
     llm: LlmInfo
+    limits: UploadLimits

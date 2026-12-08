@@ -30,7 +30,6 @@ services:
     ports: ["${EDGE_PORT:-80}:8080", "${EDGE_TLS_PORT:-443}:8443"]
     volumes:
       - ./infra/nginx/prod/default.conf.template:/etc/nginx/templates/default.conf.template:ro
-      - ./infra/nginx/html:/usr/share/nginx/html:ro
     secrets: [tls_cert, tls_key]
     deploy: { resources: { limits: { cpus: "0.5", memory: 256m } } }
 

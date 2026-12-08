@@ -189,14 +189,18 @@ services:
 
   edge:
     <<: *hardening
-    image: nginxinc/nginx-unprivileged:1.28-alpine
+    # nginx with the frontend build inside (infra/nginx/Dockerfile).
+    build:
+      context: .
+      dockerfile: infra/nginx/Dockerfile
+    image: async-pdf-processor-edge:local
+    pull_policy: build
     environment:
       EDGE_SERVER_NAME: ${EDGE_SERVER_NAME:-localhost}
       MAX_REQUEST_MB: ${MAX_REQUEST_MB:-100}
     volumes:
       - ./infra/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./infra/nginx/snippets:/etc/nginx/snippets:ro
-      - ./infra/nginx/html:/usr/share/nginx/html:ro
     tmpfs:
       - /tmp:size=32m,mode=1777
       - /etc/nginx/conf.d:size=1m,mode=1777

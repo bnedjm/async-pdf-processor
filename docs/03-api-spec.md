@@ -227,6 +227,8 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
 
 ## `GET /api/v1/batches/{batch_id}`
 
+Returns a weak `ETag` covering the batch's documents (id, status, `updated_at`) and its `last_event_id`; `If-None-Match` with a matching tag gives `304` (M8). This is the polling fallback when SSE isn't available.
+
 ```json
 {
   "batch_id": "…",
@@ -296,9 +298,12 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
     "available": true,
     "circuit": "closed",
     "data_notice": "Documents parsed with Gemini and all summaries are sent to Google (unpaid tier: content may be used to improve Google products and reviewed by humans). Do not upload sensitive documents."
-  }
+  },
+  "limits": { "max_file_bytes": 20971520, "max_files": 10, "max_request_bytes": 104857600, "max_pages": 300 }
 }
 ```
+
+- `limits` (M8): what uploads must respect (`MAX_FILE_SIZE_MB`, `MAX_FILES_PER_REQUEST`, `MAX_REQUEST_MB`, `MAX_PAGES`), so clients can check a selection before sending it. The server still enforces them.
 
 - `parsers[].available` / `reason`: the Gemini parser needs an LLM backend (and the `parse_gemini` lane switched on, which it is since M6). Without one, uploads with `parser=gemini` get `422 parser_unavailable`, so documents never wait in a lane no worker consumes.
 - `llm.available`: an LLM backend is configured (summaries and the Gemini parser use it).

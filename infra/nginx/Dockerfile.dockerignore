@@ -1,0 +1,16 @@
+# Only what the edge image needs. Everything else (secrets/, .env, backend/) stays out of
+# the build context.
+*
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/public
+!frontend/src
+!frontend/tsconfig.json
+!frontend/tsconfig.app.json
+!frontend/tsconfig.node.json
+!frontend/vite.config.ts
+!infra/nginx/snippets
+!infra/nginx/default.conf.template
+frontend/src/**/*.test.ts
+frontend/src/**/*.test.tsx
