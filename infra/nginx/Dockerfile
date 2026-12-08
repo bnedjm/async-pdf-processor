@@ -9,13 +9,15 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.28-alpine
-# The base image lags Alpine's security fixes (trivy found fixable HIGH/CRITICAL CVEs in
-# M9). The edge has no use for curl (its health check uses busybox wget): remove it and
-# its libraries, and take the fixed versions of everything else.
+# nginx/nginx-unprivileged, the maintained successor of nginxinc/nginx-unprivileged
+# (archived; its tags stopped getting fixes in 2026-10), on the stable 1.30 line.
+FROM nginx/nginx-unprivileged:1.30-alpine
+# Take Alpine's security fixes, which the base image can lag. The edge has no use for
+# curl (its health check uses busybox wget): remove it with its libraries if present.
 USER root
 # hadolint ignore=DL3017
-RUN apk del --no-cache curl && apk upgrade --no-cache
+RUN if apk info -e curl >/dev/null; then apk del --no-cache curl; fi \
+    && apk upgrade --no-cache
 USER 101
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY infra/nginx/snippets /etc/nginx/snippets

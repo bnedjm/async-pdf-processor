@@ -77,7 +77,7 @@
 ### Supply chain
 
 - Lockfiles: `uv.lock` and `package-lock.json`.
-- Base images pinned to exact versions (`python:3.12.13-slim-trixie`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.52`, `node:22.23-alpine`), except `nginx-unprivileged:1.28-alpine`, which follows the 1.28 stable line for its security patches. Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
+- Base images pinned to exact versions (`python:3.12.13-slim-trixie`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.52`, `node:22.23-alpine`), except `nginx/nginx-unprivileged:1.30-alpine`, which follows the stable nginx line for its security patches (`apk upgrade` at build time takes Alpine's). Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
 - CI runs `pip-audit` and `npm audit` (high or critical findings fail the build), `trivy` scans of both images, backend and edge (fixable high or critical findings fail), `hadolint` on both Dockerfiles, `gitleaks`, and keeps a CycloneDX SBOM of each image as the `sbom` artifact.
 - Dependabot covers `uv`, `npm`, both Dockerfiles, Compose and GitHub Actions.
 
