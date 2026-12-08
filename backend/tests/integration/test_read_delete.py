@@ -225,7 +225,7 @@ async def test_parsers_endpoint_notices(
         none = (await client.get("/api/v1/parsers")).json()
     assert none["parsers"][1] == {
         "id": "gemini",
-        "label": "Gemini 3.1 Flash-Lite (markdown)",
+        "label": "Gemini gemini-3.5-flash-lite (markdown)",
         "output": "markdown",
         "available": False,
         "reason": "no LLM backend configured",

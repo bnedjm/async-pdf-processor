@@ -119,7 +119,7 @@ async def test_single_pass_summary(env_factory) -> None:  # type: ignore[no-unty
     doc = await env.doc()
     assert doc["status"] == "completed"
     assert doc["summary"] == "Overview.\n\n- fact"
-    assert doc["model"] == "gemini-3.1-flash-lite"
+    assert doc["model"] == "gemini-3.5-flash-lite"
     assert doc["prompt_version"] == "summary/v1"
     assert "summary_error" not in doc or doc["summary_error"] == ""
     (call,) = models.calls

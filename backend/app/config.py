@@ -160,7 +160,7 @@ class Settings(BaseSettings):
     gemini_billing: GeminiBilling = GeminiBilling.UNPAID
     vertex_project: str | None = None
     vertex_location: str = "europe-west4"
-    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"  # ADR-0012
     gemini_rpm: int = Field(default=10, ge=1)
     gemini_tpm: int = Field(default=200_000, ge=1)
     gemini_rpd: int = Field(default=500, ge=0)

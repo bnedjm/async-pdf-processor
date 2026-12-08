@@ -49,7 +49,7 @@ async def parsers(services: ServicesDep, _principal: PrincipalDep) -> ParsersOut
             ),
             ParserInfo(
                 id=ParserType.GEMINI,
-                label="Gemini 3.1 Flash-Lite (markdown)",
+                label=f"Gemini {settings.gemini_model} (markdown)",
                 output=ContentFormat.MARKDOWN,
                 available=settings.gemini_parser_available,
                 reason=None

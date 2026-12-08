@@ -46,11 +46,22 @@ cd backend
 GEMINI_API_KEY="$(cat ../secrets/gemini_api_key)" uv run pytest -m live -s tests/live
 ```
 
-Needs a local Redis (`TEST_REDIS_URL`, default `redis://127.0.0.1:6379/15`; the Compose Redis is on port 16379 with a password, so use a throwaway one: `docker run --rm -d -p 6379:6379 redis:7.4-alpine`). To try another model: `GEMINI_MODEL=gemini-3.1-flash-lite-preview ...`.
+Needs a local Redis (`TEST_REDIS_URL`, default `redis://127.0.0.1:6379/15`; the Compose Redis is on port 16379 with a password, so use a throwaway one: `docker run --rm -d -p 6379:6379 redis:7.4-alpine`). To try another model: `GEMINI_MODEL=gemini-3.1-flash-lite ...`.
 
 **Nightly in CI:** add the repository secret `GEMINI_API_KEY` (Settings → Secrets and variables → Actions). `.github/workflows/live.yml` then runs every night and can be started by hand (with an optional model).
 
-## 3. When summaries stop arriving
+## 3. Choosing or checking a model
+
+List the models your key can use, then test candidates with the settings the app sends (`thinkingLevel: minimal`). In zsh write `${m}`, not `$m:` (zsh reads `$m:g...` as a modifier and mangles the URL):
+
+```bash
+curl -s "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100" -H "x-goog-api-key: $(cat secrets/gemini_api_key)" | python3 -c 'import json,sys; [print(m["name"].split("/")[1]) for m in json.load(sys.stdin)["models"] if "generateContent" in m.get("supportedGenerationMethods", [])]'
+for m in gemini-3.5-flash-lite gemini-3.1-flash-lite; do printf '%-28s ' "${m}"; curl -s -o /dev/null -w '%{http_code}\n' "https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent" -H "x-goog-api-key: $(cat secrets/gemini_api_key)" -H 'Content-Type: application/json' -d '{"contents":[{"parts":[{"text":"Say hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"minimal"}}}'; done
+```
+
+`200` works; `503` overloaded right now; `400` the model doesn't accept `thinkingLevel: minimal` (set `GEMINI_THINKING_LEVEL`); `404` not available to your key. Avoid `*-latest` aliases as the configured model: they change under you.
+
+## 4. When summaries stop arriving
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_KEY" http://localhost:8080/api/v1/admin/queues

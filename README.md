@@ -1,6 +1,6 @@
 # async-pdf-processor
 
-An asynchronous PDF processing service. Users upload PDFs, choose a parser (**PyPDF** for plain text or **Gemini 3.1 Flash-Lite** for Markdown), and get back the content of every page plus a summary of each file. It's built with FastAPI, Redis Streams, SeaweedFS (S3) and Docker Compose, with a React frontend.
+An asynchronous PDF processing service. Users upload PDFs, choose a parser (**PyPDF** for plain text or **Gemini 3.5 Flash-Lite** for Markdown), and get back the content of every page plus a summary of each file. It's built with FastAPI, Redis Streams, SeaweedFS (S3) and Docker Compose, with a React frontend.
 
 > **Status:** M5 is done: PDFs are parsed with **PyPDF** in sandboxed processes, survive worker crashes (M4), and get a **Gemini summary** when a key is configured ([runbook](docs/runbooks/gemini.md)); without one they finish with `summary_error: summarizer_unavailable`. The **Gemini parser** arrives in M6. See the [implementation plan](docs/07-implementation-plan.md).
 

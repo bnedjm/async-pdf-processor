@@ -33,3 +33,4 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | [0009](adr/0009-api-key-auth-and-ownership.md) | API-key authentication and resource ownership | Accepted |
 | [0010](adr/0010-llm-data-handling-policy.md) | LLM data-handling policy | Accepted (free tier for now) |
 | [0011](adr/0011-seaweedfs-replaces-minio.md) | SeaweedFS replaces MinIO as the bundled S3 store | Accepted |
+| [0012](adr/0012-default-model-gemini-3-5-flash-lite.md) | Default model `gemini-3.5-flash-lite` | Accepted |

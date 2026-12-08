@@ -156,7 +156,7 @@ A replayed request still costs one rate-limit token, because the limit runs befo
   "error": null,
   "warnings": [],
   "processing": {
-    "model": "gemini-3.1-flash-lite",
+    "model": "gemini-3.5-flash-lite",
     "prompt_version": "parse-v1/summary-v1",
     "parser_version": "gemini-parser/1",
     "deliveries": 1
@@ -280,12 +280,12 @@ Returns the caller's batches, newest first. Each item is `{batch_id, parser, sta
 {
   "parsers": [
     { "id": "pypdf",  "label": "PyPDF (text)", "output": "text", "available": true },
-    { "id": "gemini", "label": "Gemini 3.1 Flash-Lite (markdown)", "output": "markdown",
+    { "id": "gemini", "label": "Gemini gemini-3.5-flash-lite (markdown)", "output": "markdown",
       "available": true }
   ],
   "llm": {
     "backend": "ai_studio",
-    "model": "gemini-3.1-flash-lite",
+    "model": "gemini-3.5-flash-lite",
     "available": true,
     "circuit": "closed",
     "data_notice": "Documents parsed with Gemini and all summaries are sent to Google (unpaid tier: content may be used to improve Google products and reviewed by humans). Do not upload sensitive documents."
