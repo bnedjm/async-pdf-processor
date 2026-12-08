@@ -236,7 +236,27 @@
   - Every page blocked → permanent error.
 - **Live smoke test:** the sample PDFs produce sensible Markdown.
 
-## M7 — Realtime, observability, developer experience
+## M7 — Realtime, observability, developer experience ✅ (PR, 2026-12-08)
+
+> **Implementation notes:**
+> - **Exit criteria:**
+>   - **SSE** (`tests/integration/test_sse.py`, against a real uvicorn server because httpx's ASGI transport buffers whole responses): snapshot → events → `complete`; resume after a disconnect delivers exactly the stream's entries after the id, in order. Also covered: resume from trimmed history (snapshot first), resume into a finished batch, pings, a deleted batch, the connection cap and ownership. CI also streams through the nginx edge.
+>   - **Dashboard:** CI brings up the `observability` profile and checks Prometheus targets (API and worker) are up, the alert rules load, the dashboard is provisioned, Grafana queries Prometheus, and traces from both services reach Jaeger.
+>   - **Demo script:** green in CI since M4.
+> - **Bugs found and fixed:**
+>   - `GET /batches/{id}` read the state before `last_event_id`: a client resuming from that id could miss an event. The id is now read first.
+>   - Trim detection: `XTRIM` doesn't update `max-deleted-entry-id` on Redis 7.0; detection now uses `entries-added` − `length`.
+>   - Resume checked for completion before replaying, which dropped the missed events of a finished batch.
+>   - Grafana's data volume was mounted at a path the image doesn't own (crash loop in CI).
+> - **Changed from the plan:**
+>   - Request spans come from **FastAPI's native OpenTelemetry** (0.165) instead of our own middleware span, which would have duplicated them.
+>   - The trace parent lives on the document instead of in each job message (09 §1).
+>   - Queue gauges are cleared when a worker loses leadership.
+>   - `scripts/dlq.py` stays dropped (M4); `llm-quota-exhausted.md` is part of `gemini.md`.
+> - **Developer experience:** runbooks (queue stalled, poison PDFs, Redis memory, secret rotation); a Postman collection (`postman/`); the README rewritten (quick start, Gemini key and limits, API usage including SSE, architecture, observability, troubleshooting, project layout).
+> - **CI:** gitleaks findings are now reported as annotations (rule, file, line). One false positive (the local Grafana's default password in a CI check, removed in the next commit) is recorded in `.gitleaksignore`.
+> - **Not included:** a Redis exporter (it needs its own Redis user with `INFO`); `RedisMemoryHigh` stays documented for production.
+
 
 **Deliverables:**
 

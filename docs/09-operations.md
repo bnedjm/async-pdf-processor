@@ -11,9 +11,10 @@
 
 ### Traces (OpenTelemetry, optional exporter)
 
-- A request span covers the upload. Its `traceparent` is stored in each job message.
-- The worker continues the same trace: one span per lane job, with child spans for the storage download, the sandbox, every LLM call and the commit.
-- The result is one end-to-end trace from the upload to `completed`.
+- A request span covers the upload: FastAPI's native OpenTelemetry server span (with an incoming `traceparent` honoured), plus its dependency and endpoint spans. Probes and `/metrics` are excluded.
+- The upload's span context is stored **on the document** (`trace_parent`), not in each job message: every lane job, reclaim, reconciler re-drive and dead-letter replay continues the same trace without passing it through every message and Lua script.
+- The worker continues the trace: one `CONSUMER` span per lane job (`doc_id`, `lane`, `delivery`, `fence`), with child spans `storage.get`, `parse` → `sandbox`, `llm.generate` (every LLM call), `commit_parse` / `commit_summary`.
+- The result is one end-to-end trace from the upload to `completed`, visible in Jaeger with the `observability` profile.
 
 ### Metrics (Prometheus)
 
@@ -23,7 +24,7 @@
 |---|---|---|
 | `http_requests_total` | counter | `route`, `method`, `status` |
 | `http_request_duration_seconds` | histogram | `route`, `method` |
-| `upload_files_total` | counter | `parser`, `outcome` |
+| `upload_files_total` | counter | `parser`, `outcome` = `accepted` \| `rejected` (validation) |
 | `upload_bytes_total` | counter | — |
 | `sse_connections` | gauge | — |
 | `rate_limited_total` | counter | `kind` = `principal` \| `backlog` |
@@ -52,7 +53,9 @@
 | `llm_circuit_state` | gauge | `provider`: 0 closed, 1 half-open, 2 open |
 | `lane_paused` | gauge | `lane`: 1 while an LLM lane stops reading because the circuit is open |
 
-The leader samples queue gauges every 15 s from `XINFO GROUPS` / `XPENDING`, so N workers don't all poll Redis.
+The leader samples queue gauges every 15 s from `XLEN` / `XINFO GROUPS` / `XPENDING`, so N workers don't all poll Redis. A worker that loses leadership clears its queue gauges, so two workers never report them at once (query them with `max by (stream)`).
+
+**Local stack:** `docker compose --profile observability up -d` runs Prometheus (scraping the API and every worker replica through Docker DNS), the alert rules from `infra/observability/alerts.yml`, Grafana with the dashboard below, and Jaeger. CI checks that the targets are up, the rules load, the dashboard is provisioned and traces from both services arrive.
 
 ## 2. SLOs and alerts
 
@@ -67,9 +70,8 @@ The SLO targets are in [01 §3](01-requirements.md#service-level-objectives). Al
 | `NoWorkers` | No `worker:*:alive` keys, or no consumer with idle < 60 s, for 2 min | page |
 | `DeadLettersIncreasing` | `increase(dead_letter_total[15m]) > 5` | ticket |
 | `PoisonPdfs` | `increase(sandbox_kills_total[1h]) > 10` | ticket |
-| `LlmCircuitOpen` | Circuit open > 10 min | ticket |
 | `LlmCircuitOpen` | `max(llm_circuit_state) == 2` for 15 min | ticket (summaries wait; check the reason in `GET /admin/queues` and the worker logs) |
-| `RedisMemoryHigh` | `used_memory / maxmemory > 0.8` (redis_exporter) | page at 0.9 |
+| `RedisMemoryHigh` | `used_memory / maxmemory > 0.8` (needs redis_exporter with its own Redis user; not in the local profile) | page at 0.9 |
 | `RetentionOverdue` | `object_retention_overdue_seconds > 3600` (the sweeper is falling behind or not running) | ticket |
 | `ReconcilerActive` | `increase(reconciled_total[1h]) > 0` | ticket (it should normally be zero) |
 
@@ -81,7 +83,9 @@ The SLO targets are in [01 §3](01-requirements.md#service-level-objectives). Al
 2. **Lanes:** throughput, queue wait, duration, in-flight, lag.
 3. **Failures:** dead-letter count by code, reclaims, lease losses, sandbox kills.
 4. **LLM:** requests and outcome, tokens, limiter waits, circuit state, daily-quota use.
-5. **Redis:** memory, operations per second, connections.
+5. **Redis:** memory, operations per second, connections (needs redis_exporter; not in the local profile).
+
+As shipped, the dashboard also has an **Overview** row (workers up, documents completed, dead letters, oldest pending job, open SSE streams, circuit state).
 
 ## 4. Capacity planning
 
@@ -131,13 +135,14 @@ latency-monitor-threshold 100
 - **Lua scripts:** versioned by content hash (SHA) and loaded at startup, so old and new code can run their own versions side by side.
 - **Configuration** changes go through environment and secrets; API keys are reloaded automatically when the key file changes (checked every `API_KEYS_RELOAD_SECONDS`, 30 s by default).
 
-## 8. Runbooks (`docs/runbooks/`, written in M7)
+## 8. Runbooks (`docs/runbooks/`)
 
 | Runbook | When to use it |
 |---|---|
-| `dead-letters.md` | Inspect with `/admin/dead-letters`, decide by error code, replay with the admin endpoint or `scripts/dlq.py` |
-| `queue-stalled.md` | Check workers alive → circuit state → leases → reclaimer logs → Redis latency |
-| `llm-quota-exhausted.md` | Confirm in AI Studio, lower `GEMINI_RPM` or raise the tier; pending work resumes when the circuit closes |
-| `poison-pdf.md` | Find the `sha256`, check `sandbox_kills_total`, confirm it's dead-lettered, optionally block that hash |
-| `redis-memory-high.md` | Find large keys (`MEMORY USAGE`, `--bigkeys`), lower the TTL, scale `maxmemory`, shed uploads |
-| `rotate-secrets.md` | API keys, Gemini key, S3 identities, Redis ACL passwords |
+| [`queue-stalled.md`](runbooks/queue-stalled.md) | Documents not finishing: workers alive → circuit state → lag/pending → leases and recovery → Redis |
+| [`dead-letters.md`](runbooks/dead-letters.md) | Inspect with `/admin/dead-letters`, decide by error code, replay with the admin endpoint |
+| [`gemini.md`](runbooks/gemini.md) | Key, limits and model checks; quota exhausted or circuit open (pending work resumes when the circuit closes) |
+| [`poison-pdf.md`](runbooks/poison-pdf.md) | `sandbox_kills_total` rising: find the documents and hashes, decide whether to raise limits or leave them failed |
+| [`redis-memory-high.md`](runbooks/redis-memory-high.md) | Find large keys (`--memkeys`, as the `worker` user: there is no admin user at runtime), lower the TTL, scale `maxmemory` |
+| [`rotate-secrets.md`](runbooks/rotate-secrets.md) | API keys (no restart), Gemini key, Redis ACL passwords, S3 identities |
+| [`local-development.md`](runbooks/local-development.md) | Local stack, demo script, common local problems |

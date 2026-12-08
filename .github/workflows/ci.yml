@@ -245,7 +245,14 @@ jobs:
           # A traced upload reaches Jaeger from both the API and the worker
           A="Authorization: Bearer ${API_KEY}"
           E=http://localhost:8080/api/v1
-          curl -fsS -H "$A" -F parser=pypdf -F files=@samples/latex-4-pages.pdf "$E/documents" > /tmp/up4.json
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /tmp/up4.json -w '%{http_code}' -H "$A" -F parser=pypdf \
+              -F files=@samples/latex-4-pages.pdf "$E/documents")
+            [ "$code" = "429" ] || break
+            sleep 3
+          done
+          echo "upload: HTTP $code $(head -c 300 /tmp/up4.json)"
+          test "$code" = "202"
           for _ in $(seq 1 45); do
             curl -fsS http://127.0.0.1:16686/api/services > /tmp/svc.json || true
             jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' \
