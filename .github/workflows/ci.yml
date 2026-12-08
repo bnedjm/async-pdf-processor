@@ -239,8 +239,9 @@ jobs:
           # Grafana: dashboard provisioned and the Prometheus datasource works
           curl -fsS http://127.0.0.1:3000/api/dashboards/uid/async-pdf-processor \
             | jq -e '.dashboard.panels | length > 20'
-          curl -fsS -u "admin:admin" http://127.0.0.1:3000/api/datasources/uid/prometheus/health \
-            | jq -e '.status == "OK"'
+          # The anonymous Viewer queries Prometheus through Grafana's datasource proxy.
+          curl -fsS "http://127.0.0.1:3000/api/datasources/proxy/uid/prometheus/api/v1/query?query=up" \
+            | jq -e '.status == "success" and (.data.result | length >= 2)'
           # A traced upload reaches Jaeger from both the API and the worker
           A="Authorization: Bearer ${API_KEY}"
           E=http://localhost:8080/api/v1
@@ -286,4 +287,11 @@ jobs:
           curl -sSfL -o /tmp/gl.tgz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           tar -xzf /tmp/gl.tgz -C /tmp gitleaks
-          /tmp/gitleaks git --redact --verbose --exit-code 1 .
+          # Findings become annotations (rule, file, line; secrets redacted), readable via
+          # the checks API as well as in the UI.
+          if ! /tmp/gitleaks git --redact --verbose --exit-code 1 \
+              --report-format json --report-path /tmp/gitleaks.json .; then
+            jq -r '.[] | "::error file=\(.File),line=\(.StartLine),title=gitleaks \(.RuleID)::\(.Description) (commit \(.Commit[0:12]))"' \
+              /tmp/gitleaks.json
+            exit 1
+          fi
