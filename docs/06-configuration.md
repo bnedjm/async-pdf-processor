@@ -78,6 +78,10 @@ In production the process won't start if any of these is true:
 | `CLAIM_IDLE_MS` | `60000` | Must be > `LEASE_TTL_MS` |
 | `RECLAIM_INTERVAL_SECONDS` | `30` | |
 | `STUCK_AFTER_SECONDS` | `1800` | Reconciler threshold |
+| `RECONCILE_INTERVAL_SECONDS` | `60` | Leader only |
+| `SWEEP_INTERVAL_SECONDS` | `300` | Object sweeper, leader only |
+| `CONSUMER_CLEANUP_IDLE_SECONDS` | `86400` | Idle consumers with nothing pending are removed from the group |
+| `LEADER_TTL_MS` | `30000` | Must be > 2 × `HEARTBEAT_INTERVAL_SECONDS` |
 | `SHUTDOWN_GRACE_SECONDS` | `30` | Compose `stop_grace_period` must be larger |
 | `MAX_PAGES` | `300` | |
 | `MAX_RESULT_BYTES` | `10485760` | 10 MB |

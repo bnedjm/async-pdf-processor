@@ -63,3 +63,11 @@ LANE_QUEUE_WAIT = Histogram(
 LANE_INFLIGHT = Gauge("lane_inflight", "Jobs in flight per lane", ["lane"])
 LEASE_LOST = Counter("lease_lost_total", "Jobs abandoned because the lease was lost", ["lane"])
 SANDBOX_KILLS = Counter("sandbox_kills_total", "Sandbox children killed or crashed", ["reason"])
+RECLAIMED = Counter("reclaimed_total", "Jobs taken over from idle consumers", ["lane"])
+DEAD_LETTERED = Counter("dead_letter_total", "Jobs dead-lettered", ["lane", "code"])
+RECONCILED = Counter("reconciled_total", "Stuck documents re-driven by the reconciler", ["lane"])
+OBJECTS_SWEPT = Counter("objects_swept_total", "Uploaded objects deleted by the retention sweeper")
+RETENTION_OVERDUE = Gauge(
+    "object_retention_overdue_seconds", "Age past retention of the oldest unswept object"
+)
+IS_LEADER = Gauge("maintenance_leader", "1 if this worker runs the maintenance jobs")

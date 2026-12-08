@@ -73,6 +73,14 @@ Each round, for each lane:
 
 Exhausted transient failures and missed deadlines therefore come back as delayed retries, about `CLAIM_IDLE_MS` later, at most `MAX_DELIVERIES` times.
 
+**As implemented (M4):**
+
+- The reclaimer runs in the heartbeat loop every `RECLAIM_INTERVAL_SECONDS`, on every worker (not only the leader): `XCLAIM`'s min-idle check is what makes it safe to run everywhere.
+- It only claims as many jobs as the lane has free slots, so a reclaim never overloads a worker.
+- If the message was trimmed from the stream (`XRANGE` finds nothing), the pending entry is simply acked.
+- A worker that loses its lease checks the document: if it was deleted or cancelled, nobody will process the job, so it acks it at once instead of leaving it pending for the reclaimer. Otherwise the new owner keeps it. (Found by the CI e2e run, which deletes a batch mid-processing.)
+- Verified with real processes (`tests/integration/test_chaos.py`): `kill -9` mid-parse → another worker reclaims and completes the document with exactly one `summarizing` event; `SIGSTOP` past the lease → the resumed worker's commit is rejected (`lease lost`) and nothing is overwritten; `DELETE` mid-parse → the commit is refused and nothing is resurrected.
+
 ## 5. Sandbox (untrusted PDF processing)
 
 See [ADR-0007](adr/0007-sandboxed-pdf-parsing.md).
@@ -93,9 +101,11 @@ See [ADR-0007](adr/0007-sandboxed-pdf-parsing.md).
 
 ## 6. Reconciler and object sweeper
 
+All three jobs below run on one elected worker. Every worker calls `leader_acquire_renew` on each heartbeat; the holder of `leader:maintenance` (TTL `LEADER_TTL_MS`, renewed every heartbeat, gauge `maintenance_leader`) runs the jobs, each gated by its own interval. If the leader dies, another worker takes over within one TTL.
+
 ### 6.1 Object sweeper
 
-The object sweeper runs on the elected leader every 5 minutes:
+The object sweeper runs on the elected leader every `SWEEP_INTERVAL_SECONDS` (5 minutes):
 
 1. `ZRANGEBYSCORE idx:objects -inf now LIMIT 0 500` finds objects past their 24 h retention.
 2. It deletes them from storage in batches (S3 `DeleteObjects`) and `ZREM`s each one after a successful delete. Deletes are idempotent, so a missing object is fine.
@@ -122,6 +132,12 @@ The reconciler runs on the elected leader only. It covers the rare cases that le
 | The document is terminal | `ZREM` it (repairing the index) |
 | A lease exists | Skip it; the job is active |
 | Otherwise | Re-enqueue to the lane matching its status (`queued`/`parsing` → its parse lane, `summarizing` → `summarize`), refresh its score in the index, increment `reconciled_total`. Duplicates are harmless because of the stage guards and fencing. |
+
+Each document is handled by one `reconcile_document` script call, so the checks and the re-enqueue are atomic. The round runs every `RECONCILE_INTERVAL_SECONDS` (60 s); the cutoff uses Redis `TIME`, not the worker clock.
+
+### 6.3 Consumer cleanup
+
+Every worker start creates a new consumer name, so the group would collect dead consumers forever. Once an hour the leader runs `XGROUP DELCONSUMER` for every consumer that has been idle longer than `CONSUMER_CLEANUP_IDLE_SECONDS` (24 h) **and** has no pending jobs (a consumer with pending jobs is left for the reclaimer). It never removes itself.
 
 ## 7. Parsers
 

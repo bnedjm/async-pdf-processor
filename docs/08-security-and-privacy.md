@@ -82,7 +82,7 @@
 
 ### Redis ACLs
 
-Generated at container start from secrets by `infra/redis/entrypoint.sh`:
+Generated at container start by `infra/redis/entrypoint.sh`, from the passwords in `./secrets` and the rule strings in the redis service's environment in `docker-compose.yml` (`REDIS_ACL_API_RULES`, `REDIS_ACL_WORKER_RULES`). Keeping the rules in Compose means a rule change alters the service definition, so `docker compose up` recreates Redis instead of keeping an old ACL file (M3 found exactly that).
 
 | User | Permissions |
 |---|---|
@@ -90,7 +90,9 @@ Generated at container start from secrets by `infra/redis/entrypoint.sh`:
 | `healthcheck` | `PING` only, no password; used by the container health check |
 | `api`, `worker` | Separate passwords. Command categories `@read @write @stream @scripting @transaction @connection @keyspace`, minus `@dangerous` and `@admin`, plus `TIME` (only in `@fast`; Lua scripts read the clock from Redis). That removes `FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `KEYS`, `SHUTDOWN` and similar commands. Verified in M1 with a real Redis: `FLUSHALL` and `KEYS` return `NOPERM`; streams, scripts and data commands work. |
 
-**Regression test:** `backend/tests/integration/test_acl.py` reads these rules from `infra/redis/entrypoint.sh` and runs the whole API flow as a user with exactly those rules. That's how M2 caught the missing `TIME`, which would have made every upload fail in Docker.
+**Regression test:** `backend/tests/integration/test_acl.py` reads these rules from `docker-compose.yml`, checks the entrypoint uses them, and runs the API flow, the worker pipeline, and the M4 recovery paths (reclaim and exhaustion, leader election, reconcile, sweep, consumer cleanup, the admin endpoints and replay) as users with exactly those rules. That's how M2 caught the missing `TIME`, which would have made every upload fail in Docker.
+
+**Readiness** executes a Lua script (a token-bucket take on a throwaway key) instead of only checking that scripts are loaded, so a Redis with a stale ACL reports `503` (`scripts: fail`) rather than passing readiness and failing every upload.
 
 Key patterns are `~*` for now. **Hardening option:** once the key families are final (M4), restrict each user to its own key families (e.g. the API doesn't need `lease:*`), and add `KEY_PREFIX` to the patterns when one is used.
 

@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 
 from redis.asyncio import Redis
 
@@ -156,6 +156,7 @@ class PipelineStore:
         summary_error: str | None,
         model: str | None,
         prompt_version: str | None,
+        dead_letter_deliveries: int | None = None,
     ) -> bool:
         k = self.keys
         now, expires, ttl = self._expiry()
@@ -168,6 +169,7 @@ class PipelineStore:
                 k.events(job.batch_id),
                 k.stream(job.lane),
                 k.inflight,
+                k.dead,
             ],
             [
                 token.value,
@@ -181,6 +183,9 @@ class PipelineStore:
                 ttl,
                 expires,
                 job.doc_id,
+                "" if dead_letter_deliveries is None else dead_letter_deliveries,
+                job.batch_id,
+                k.stream(job.lane),
             ],
         )
         return bool(int(committed))
@@ -248,3 +253,78 @@ class PipelineStore:
             )
             tx.xack(self.keys.stream(lane), CONSUMER_GROUP, message_id)
             await tx.execute()
+
+    # --- recovery (M4) ---------------------------------------------------------------
+    async def lease_exists(self, doc_id: str) -> bool:
+        return bool(await self.redis.exists(self.keys.lease(doc_id)))
+
+    async def message(self, lane: Lane, message_id: str) -> dict[str, str] | None:
+        rows = cast(
+            list[tuple[str, dict[str, str]]],
+            await self.redis.xrange(self.keys.stream(lane), message_id, message_id, count=1),
+        )
+        return dict(rows[0][1]) if rows else None
+
+    async def idle_pending(self, lane: Lane, idle_ms: int, count: int) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = await self.redis.xpending_range(
+            self.keys.stream(lane), CONSUMER_GROUP, min="-", max="+", count=count, idle=idle_ms
+        )
+        return rows
+
+    async def claim(
+        self, lane: Lane, consumer: str, message_id: str, min_idle_ms: int
+    ) -> dict[str, str] | None:
+        """XCLAIM with a minimum idle time: at most one claimer can win (the claim
+        resets the idle time). Increments the delivery counter."""
+        rows = cast(
+            list[tuple[str, dict[str, str] | None] | None],
+            await self.redis.xclaim(
+                self.keys.stream(lane), CONSUMER_GROUP, consumer, min_idle_ms, [message_id]
+            ),
+        )
+        if not rows or rows[0] is None:
+            return None
+        _id, fields = rows[0]
+        return dict(fields) if fields else None
+
+    async def leader(self, candidate: str) -> bool:
+        result = await self.scripts.call(
+            "leader_acquire_renew",
+            [self.keys.leader("maintenance")],
+            [candidate, self.settings.leader_ttl_ms],
+        )
+        return bool(int(result))
+
+    async def reconcile(self, doc_id: str) -> str:
+        k = self.keys
+        result = await self.scripts.call(
+            "reconcile_document",
+            [
+                k.doc(doc_id),
+                k.lease(doc_id),
+                k.inflight,
+                k.stream(Lane.PARSE_PYPDF),
+                k.stream(Lane.PARSE_GEMINI),
+                k.stream(Lane.SUMMARIZE),
+            ],
+            [doc_id, iso(utcnow()), self.settings.stream_maxlen, SCHEMA_VERSION],
+        )
+        return _text(result)
+
+    async def replay(self, entry_id: str, doc_id: str, batch_id: str) -> str:
+        k = self.keys
+        result = await self.scripts.call(
+            "replay_dead_letter",
+            [
+                k.dead,
+                k.doc(doc_id),
+                k.lease(doc_id),
+                k.inflight,
+                k.events(batch_id),
+                k.stream(Lane.PARSE_PYPDF),
+                k.stream(Lane.PARSE_GEMINI),
+                k.stream(Lane.SUMMARIZE),
+            ],
+            [entry_id, iso(utcnow()), self.settings.stream_maxlen, SCHEMA_VERSION, doc_id],
+        )
+        return _text(result)

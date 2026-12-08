@@ -120,6 +120,9 @@ jobs:
           key=$(awk '/demo-user/ {print $NF}' /tmp/init.txt)
           echo "::add-mask::$key"
           echo "API_KEY=$key" >> "$GITHUB_ENV"
+          admin=$(awk '/demo-admin/ {print $NF}' /tmp/init.txt)
+          echo "::add-mask::$admin"
+          echo "ADMIN_KEY=$admin" >> "$GITHUB_ENV"
       - name: validate compose (dev and prod)
         run: |
           docker compose config --quiet
@@ -180,6 +183,15 @@ jobs:
           test "$(jq -r '.documents[] | select(.filename=="password-protected.pdf") | .error.code' /tmp/b.json)" = "encrypted_pdf"
           doc=$(jq -r '.documents[] | select(.filename=="latex-4-pages.pdf") | .id' /tmp/b.json)
           curl -s -H "$A" "$E/documents/$doc/content" | grep -q "Hello, here is some text"
+          # Admin endpoints (M4): admin scope required; queues report every lane
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/admin/queues")" = "403"
+          curl -fsS -H "Authorization: Bearer ${ADMIN_KEY}" "$E/admin/queues" > /tmp/q.json
+          test "$(jq '.lanes | length' /tmp/q.json)" = "3"
+          test "$(jq -r '.lanes[] | select(.lane=="parse_pypdf") | .pending' /tmp/q.json)" = "0"
+          curl -fsS -H "Authorization: Bearer ${ADMIN_KEY}" "$E/admin/dead-letters" \
+            | jq -e '[.items[].error_code] | index("encrypted_pdf")' >/dev/null
+          # The documented quick start works as written
+          TIMEOUT=120 scripts/demo.sh samples/latex-4-pages.pdf
           # Body-size limit at the edge (layer 1)
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)

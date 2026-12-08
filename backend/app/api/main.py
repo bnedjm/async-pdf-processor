@@ -13,7 +13,7 @@ from app import __version__
 from app.api.auth import ApiKeyStore
 from app.api.errors import install_error_handlers
 from app.api.middleware import BodyLimitMiddleware, RequestContextMiddleware
-from app.api.routes import batches, documents, health, parsers
+from app.api.routes import admin, batches, documents, health, parsers
 from app.api.state import Services
 from app.config import Settings, get_settings
 from app.infra.redis.client import create_redis
@@ -102,6 +102,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     app.include_router(documents.router)
     app.include_router(batches.router)
     app.include_router(parsers.router)
+    app.include_router(admin.router)
     # Middleware: last added = outermost. Order: RequestContext > CORS > BodyLimit > app,
     # so 413s still carry X-Request-ID and CORS headers.
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_request_bytes)

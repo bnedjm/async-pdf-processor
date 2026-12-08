@@ -158,10 +158,14 @@ async def test_error_mapping(app_factory: Callable[..., FastAPI]) -> None:
         assert busy.status_code == 503
         assert busy.headers["retry-after"] == "7"
 
-        boom = await client.get("/api/v1/_probe/boom")
+        boom = await client.get("/api/v1/_probe/boom", headers={"X-Request-ID": "req-500"})
         assert boom.status_code == 500
+        assert boom.headers["content-type"].startswith("application/problem+json")
         assert boom.json()["code"] == "internal_error"
         assert "secret internal detail" not in boom.text
+        # The 500 keeps its request id (found in a local Docker run: it used to be null).
+        assert boom.json()["request_id"] == "req-500"
+        assert boom.headers["x-request-id"] == "req-500"
 
 
 async def test_request_id_and_headers(app_factory: Callable[..., FastAPI]) -> None:

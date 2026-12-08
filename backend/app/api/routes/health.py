@@ -40,6 +40,11 @@ async def ready(services: ServicesDep) -> JSONResponse:
         if not services.scripts.loaded:
             await services.scripts.load_all()
             await ensure_groups(services.redis, services.repo.keys)
+        # EXECUTE a script (cost 0): a stale or wrong ACL (e.g. missing TIME) makes the
+        # API unready instead of failing the first real upload.
+        await services.scripts.call(
+            "token_bucket_take", [services.repo.keys.api_rate("__readiness__")], [1, 1, 0, 10_000]
+        )
 
     await run("redis", services.redis.ping())
     if checks["redis"] == "ok":

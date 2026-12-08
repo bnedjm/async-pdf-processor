@@ -26,7 +26,7 @@ Redis holds the queue, state, results and coordination data. Object storage hold
 | `rl:gemini:rpd:{yyyymmdd_PT}` | string | 48 h | Requests today (Pacific-time day) |
 | `rl:api:{principal}` | hash | 120 s | Upload token bucket |
 | `cb:gemini` | hash | none | Circuit breaker: `state`, `opened_until_ms`, `consecutive_failures` |
-| `leader:reconciler` | string | 30 s | Leader election for the reconciler |
+| `leader:maintenance` | string | `LEADER_TTL_MS` (30 s) | Leader election for the reconciler, sweeper and consumer cleanup |
 | `worker:{consumer}:alive` | string | 30 s | Worker liveness, used by health checks and admin views |
 
 Every key belonging to a document gets its TTL when created, and the TTL is refreshed at each lane commit. Retention therefore counts from the latest result, not from the upload.
@@ -128,12 +128,14 @@ The scripts live in `app/infra/redis/lua/*.lua` and are loaded at startup with `
 | `lease_acquire` | Unless a lease exists: checks the stage guard, `fence = HINCRBY doc fence 1`, `SET lease "{consumer}|{fence}" PX ttl`, refreshes `idx:inflight`, records `deliveries`. Parse lanes: status → `parsing` + `parse_started_at`, and a `parsing` event only on the `queued → parsing` transition (no duplicate on redelivery). Summarize lane: `summary_started_at`. Returns `{OK, fence}`, `{MISSING}`, `{ALREADY_LEASED}` or `{GUARD_REJECTED, status}`. |
 | `lease_renew` | If the lease equals the caller's token: `PEXPIRE lease ttl` **and** `XCLAIM stream workers consumer 0 id JUSTID` (resets the job's idle time without raising its delivery count). Otherwise returns `LOST`. |
 | `commit_parse` | Checks the token, deletes and rewrites `doc:{id}:pages`, sets `page_count`, `result_bytes`, `warnings`, `parser_version`, status → `summarizing`. `XADD stream:summarize`, `XADD events:batch`, `XACK` the source, `DEL lease`, refresh TTLs and the in-flight index. |
-| `commit_summary` | Checks the token, sets `summary` or `summary_error`, status → `completed`, `finished_at`. `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`, refresh TTLs. |
+| `commit_summary` | Checks the token, sets `summary` or `summary_error`, status → `completed`, `finished_at`. `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`, refresh TTLs. When the reclaimer passes a delivery count (summary exhaustion), also `XADD stream:dead` with `error_code` = the summary error, so the copy and the commit are atomic. |
 | `fail_document` | Checks the token, or the reclaimer's exclusive claim. Status → `failed` with error fields, `XADD stream:dead`, `XADD` an event, `XACK`, `DEL lease`, `ZREM idx:inflight`. |
 | `release_lease` | If the token matches, `DEL lease`. The job stays unacked, so it is redelivered later (used for transient-failure exhaustion and deadlines). |
 | `cancel_document` | Always `DEL lease` and `ZREM idx:inflight`. If the document isn't terminal: status → `cancelled`, `finished_at`, `XADD` a `cancelled` event. Returns 0 (missing), 1 (cancelled), 2 (already terminal). The API then erases the data keys, appends a `deleted` event and deletes the object. |
 | `token_bucket_take` | Refill from Redis `TIME`, take n tokens or return the wait in ms; returns `{allowed, remaining, wait_ms}`. Used for API upload limits (M2) and the RPM/TPM buckets (M5). Needs `+time` in the Redis ACL (`TIME` is only in `@fast`). |
-| `leader_acquire_renew` | `SET NX PX`, or `PEXPIRE` when the caller already holds it. |
+| `leader_acquire_renew` | `leader:maintenance`: `PEXPIRE` when the caller already holds it, `SET PX` when free, else 0. |
+| `reconcile_document` | For one `idx:inflight` member: `missing` / `terminal` → `ZREM`; lease held → `leased`; otherwise `XADD` to the lane matching the status (with `reconciled=1`) and refresh the score from `TIME` → `requeued:<lane>`. |
+| `replay_dead_letter` | Checks the entry, the document (exists, not cancelled, same `doc_id`) and the lease, then resets the status, `XADD`s the job and an event, `ZADD`s `idx:inflight` and `XDEL`s the entry. Returns `not_found`, `not_replayable`, `busy` or `replayed:<lane>`. |
 
 **Upload creation** uses `MULTI`/`EXEC` rather than Lua. It has no conditions to check, and keeping it in a transaction keeps large file metadata out of script arguments. In one transaction it:
 

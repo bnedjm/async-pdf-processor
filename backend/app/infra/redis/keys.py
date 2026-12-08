@@ -59,5 +59,8 @@ class Keys:
     def idempotency(self, principal: str, key: str) -> str:
         return self._k("idem", principal, key)
 
+    def leader(self, role: str) -> str:
+        return self._k("leader", role)
+
     def api_rate(self, principal: str) -> str:
         return self._k("rl", "api", principal)

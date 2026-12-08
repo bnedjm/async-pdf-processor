@@ -29,6 +29,8 @@ dev = [
     "boto3-stubs[s3]>=1.35",
     "types-boto3>=1.0",
     "schemathesis>=4",
+    "pyyaml>=6.0.4",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [build-system]
