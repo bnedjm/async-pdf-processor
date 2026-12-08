@@ -71,9 +71,10 @@ they can be pasted into **zsh** (the macOS default) as well as bash.
 If these ports clash with something on your machine, change `EDGE_PORT`, `API_PORT`,
 `REDIS_PORT` or `S3_PORT` in `.env`.
 
-**Production:** `docker compose -f docker-compose.yml -f compose.prod.yml up -d`. It needs
-`secrets/tls_cert.pem` and `secrets/tls_key.pem` and refuses unsafe settings at startup
-([docs/06](docs/06-configuration.md)).
+**Production:** follow the [go-live checklist](docs/11-go-live.md). In short,
+`docker compose -f docker-compose.yml -f compose.prod.yml up -d` with
+`secrets/tls_cert.pem` and `secrets/tls_key.pem`; it refuses unsafe settings at startup
+([docs/06](docs/06-configuration.md)). Known limitations and next steps are listed there too.
 
 ## The web app
 
@@ -296,6 +297,10 @@ It serves on http://localhost:5173 and proxies `/api` to the edge. Checks:
 `npx tsc -b && npx eslint . && npx vitest run`. The browser smoke test needs the stack:
 `npx playwright install chromium && E2E_API_KEY=app_PASTE_KEY npx playwright test`.
 
+Load test against the SLOs (stack running with `API_UPLOADS_PER_MINUTE=100000`; results
+and method in [docs/reviews](docs/reviews/2026-12-08-load-test.md)):
+`uv run --project backend python scripts/loadtest.py --base http://127.0.0.1:8000/api/v1 --metrics-url http://127.0.0.1:8000/metrics`.
+
 The backend tests run against real Redis, real sandbox processes and, for the chaos tests, real
 worker processes. Tests that call the real Gemini API are marked `live` and skipped by
 default ([runbook](docs/runbooks/gemini.md)).
@@ -313,12 +318,14 @@ frontend/src/
   components/ upload, history, batch view, document reader, page strip, safe Markdown
 docs/         specs, ADRs, runbooks
 infra/        nginx (edge image with the web app), Redis, SeaweedFS, observability
-scripts/      demo.sh, key and secret tools
+scripts/      demo.sh, key and secret tools, load test, Redis backup/restore
 ```
 
-CI runs lint, types and tests for both backend and frontend, builds and scans the image,
-runs the whole Compose stack end to end (the demo, SSE through the edge, a Playwright
-browser test of the web app, the observability profile) and scans the history for secrets.
+CI runs lint, types and tests for both backend and frontend, unit-tests the alert rules,
+builds and scans both images (with SBOMs), runs the whole Compose stack end to end (the
+demo, SSE through the edge, a Redis restart and a backup/restore rehearsal, a Playwright
+browser test of the web app, the observability profile) and scans the history for
+secrets. It also runs weekly, so new CVEs surface without a change.
 
 ## Documentation
 

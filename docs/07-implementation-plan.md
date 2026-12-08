@@ -316,7 +316,22 @@
 - `tsc`, eslint and vitest green, including XSS fixture tests.
 - Playwright smoke test (upload → completed) green in the CI end-to-end job.
 
-## M9 — Production readiness
+## M9 — Production readiness ✅ (PR, 2026-12-09)
+
+> **Implementation notes:**
+> - **Load test** ([results](reviews/2026-12-08-load-test.md), `scripts/loadtest.py`): every SLO met at 50 concurrent uploads and 500 readers per replica, judged server-side from the API's own histogram, with a check that the load generator kept its schedule. It found:
+>   - The Redis pool failed reads with **500** under bursts (`MaxConnectionsError`). Now a blocking pool (`REDIS_POOL_TIMEOUT_SECONDS`), and Redis being unavailable answers 503 with `Retry-After`.
+>   - The auth dependencies ran in a thread each (4 hops per request), and the principal they bound never reached the logs. Now `async`.
+>   - Histogram buckets missed the SLO thresholds (0.3 s, 1.5 s), so alerts interpolated.
+> - **Security pass** ([results](reviews/2026-12-08-security-pass.md)): an audit trail for upload and delete; a client IP the client can't choose; memory and process limits on every container; the edge image scanned too, which found HIGH and CRITICAL CVEs because its base, `nginxinc/nginx-unprivileged`, is archived (now `nginx/nginx-unprivileged:1.30-alpine`); SBOMs; weekly CI; pinned Redis; Dependabot for npm and the edge.
+> - **Data loss on Redis restart, found by the restore rehearsal.** Redis 7.4 replays the AOF's `MULTI`/`EXEC` blocks as the `default` user and re-checks ACLs at `EXEC`; with that user disabled, every Lua script's effects and `XREADGROUP`'s bookkeeping were dropped on load. Bisected in CI by ACL shape and workload. The default user now has a password nobody knows instead of being disabled, and CI restarts Redis and checks the data survives.
+> - **Review against the brief and the requirements** ([results](reviews/2026-12-08-traceability-review.md)): every item traced to code and evidence; one doc/code mismatch fixed (unsupported job schema), and the deploy order for schema changes written down.
+> - **Operational readiness:** `infra/observability/alerts.test.yml` fires every alert on purpose and checks the quiet cases (promtool in CI). `scripts/redis_backup.sh` and its [runbook](runbooks/redis-backup-restore.md), rehearsed in CI: restart, backup, volume loss, restore, byte-for-byte check. docs/09 §6 no longer claims off-host snapshots that didn't exist.
+> - **First live run:** [11 — Go-live](11-go-live.md): checklist, known limitations, next steps.
+> - **Not included:** an independent review by someone other than the author (offered separately), the 1 h soak, and SSE under load.
+
+**Plan:**
+
 
 - **Load test** against the SLOs; tune pool sizes and concurrency; record the results in `docs/reviews/`.
 - **Security pass:** go through the threat-model checklist; scans clean; confirm the production startup guards.
