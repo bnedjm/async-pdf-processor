@@ -123,14 +123,34 @@ class Repository:
         return [DocumentRecord.from_hash(row) if row else None for row in rows]
 
     async def get_batch(self, batch_id: str) -> tuple[BatchRecord, list[DocumentRecord]] | None:
+        _, found = await self._read_batch(batch_id, with_event_id=False)
+        return found
+
+    async def batch_snapshot(
+        self, batch_id: str
+    ) -> tuple[str | None, tuple[BatchRecord, list[DocumentRecord]] | None]:
+        """The batch's last event id, then the batch: in that order, so an event landing
+        in between is replayed after the snapshot (harmless) rather than skipped by a
+        client resuming from the id. One round trip fewer than reading them apart."""
+        return await self._read_batch(batch_id, with_event_id=True)
+
+    async def _read_batch(
+        self, batch_id: str, *, with_event_id: bool
+    ) -> tuple[str | None, tuple[BatchRecord, list[DocumentRecord]] | None]:
         async with self.redis.pipeline(transaction=False) as pipe:
+            # A pipeline runs its commands in order: the event id is read first.
+            if with_event_id:
+                pipe.xrevrange(self.keys.events(batch_id), count=1)
             pipe.hgetall(self.keys.batch(batch_id))
             pipe.lrange(self.keys.batch_docs(batch_id), 0, -1)
-            data, doc_ids = await pipe.execute()
+            rows = await pipe.execute()
+        entries = rows.pop(0) if with_event_id else None
+        last_id = str(entries[0][0]) if entries else None
+        data, doc_ids = rows
         if not data:
-            return None
+            return last_id, None
         docs = [d for d in await self.get_documents(doc_ids) if d is not None]
-        return BatchRecord.from_hash(data), docs
+        return last_id, (BatchRecord.from_hash(data), docs)
 
     async def last_event_id(self, batch_id: str) -> str | None:
         entries = await self.redis.xrevrange(self.keys.events(batch_id), count=1)

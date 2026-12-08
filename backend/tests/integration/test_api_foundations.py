@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
@@ -10,12 +11,14 @@ import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.api.deps import AdminDep, PrincipalDep
 from app.api.main import build_services, create_app
 from app.config import Settings
 from app.domain.errors import Overloaded
 from app.infra.storage.base import StorageUnavailableError
+from app.observability.context import get_log_context
 
 pytestmark = pytest.mark.redis
 
@@ -40,6 +43,11 @@ async def overloaded() -> None:
 @probe.get("/boom")
 async def boom() -> None:
     raise RuntimeError("secret internal detail")
+
+
+@probe.get("/redis-down")
+async def redis_down() -> None:
+    raise RedisConnectionError("No connection available.")
 
 
 @probe.get("/items/{item_id}")
@@ -158,6 +166,12 @@ async def test_error_mapping(app_factory: Callable[..., FastAPI]) -> None:
         assert busy.status_code == 503
         assert busy.headers["retry-after"] == "7"
 
+        # Redis unreachable, or no pooled connection within the pool timeout: retryable.
+        down = await client.get("/api/v1/_probe/redis-down")
+        assert down.status_code == 503
+        assert down.json()["code"] == "service_unavailable"
+        assert down.headers["retry-after"] == "2"
+
         boom = await client.get("/api/v1/_probe/boom", headers={"X-Request-ID": "req-500"})
         assert boom.status_code == 500
         assert boom.headers["content-type"].startswith("application/problem+json")
@@ -166,6 +180,37 @@ async def test_error_mapping(app_factory: Callable[..., FastAPI]) -> None:
         # The 500 keeps its request id (found in a local Docker run: it used to be null).
         assert boom.json()["request_id"] == "req-500"
         assert boom.headers["x-request-id"] == "req-500"
+
+
+async def test_access_log_carries_the_principal(
+    app_factory: Callable[..., FastAPI], api_keys: dict[str, str]
+) -> None:
+    # Regression (M9): the auth dependency was a plain `def`, so FastAPI ran it in a
+    # worker thread, in a copy of the request context, and the principal it bound never
+    # reached the request's log lines.
+    seen: list[dict[str, Any]] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(get_log_context())
+
+    handler = Capture()
+    access = logging.getLogger("app.access")
+    access.addHandler(handler)
+    previous = access.level
+    access.setLevel(logging.INFO)
+    try:
+        app = app_factory(auth_disabled=False)
+        async with app.router.lifespan_context(app), await _client(app) as client:
+            response = await client.get(
+                "/api/v1/_probe/whoami", headers={"Authorization": f"Bearer {api_keys['user']}"}
+            )
+            assert response.status_code == 200
+    finally:
+        access.removeHandler(handler)
+        access.setLevel(previous)
+    assert seen
+    assert seen[-1].get("principal") == "alice"
 
 
 async def test_request_id_and_headers(app_factory: Callable[..., FastAPI]) -> None:

@@ -24,6 +24,7 @@ In production the process won't start if any of these is true:
 | `REDIS_URL` | `redis://redis:6379/0` | Use `rediss://` for TLS |
 | `REDIS_USERNAME` / `REDIS_PASSWORD(_FILE)` | per service | ACL users `api` and `worker` ([08](08-security-and-privacy.md)) |
 | `REDIS_POOL_SIZE` | `50` | General connection pool |
+| `REDIS_POOL_TIMEOUT_SECONDS` | `2.0` | How long a caller waits for a free pooled connection before the API answers 503 `service_unavailable` |
 | `KEY_PREFIX` | `` | |
 | `RESULT_TTL_SECONDS` | `86400` | |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | OTLP/HTTP base URL (spans go to `<url>/v1/traces`). Tracing is off when empty. With the `observability` Compose profile: `http://jaeger:4318` |
