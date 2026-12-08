@@ -17,6 +17,9 @@ dependencies = [
     "pebble>=5",
     "google-genai>=3.7",
     "tzdata>=2026.6",
+    "opentelemetry-api>=1.46.1",
+    "opentelemetry-sdk>=1.46.1",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.1",
 ]
 
 [dependency-groups]

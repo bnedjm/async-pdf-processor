@@ -198,12 +198,61 @@ jobs:
           test "$(jq -r '.lanes[] | select(.lane=="parse_pypdf") | .pending' /tmp/q.json)" = "0"
           curl -fsS -H "Authorization: Bearer ${ADMIN_KEY}" "$E/admin/dead-letters" \
             | jq -e '[.items[].error_code] | index("encrypted_pdf")' >/dev/null
+          # SSE through the edge (M7): unbuffered, snapshot first, complete closes the stream
+          code=$(curl -s -o /tmp/up3.json -w '%{http_code}' -H "$A" -F parser=pypdf \
+            -F files=@samples/latex-4-pages.pdf "$E/documents")
+          test "$code" = "202"
+          batch=$(jq -r .batch_id /tmp/up3.json)
+          timeout 90 curl -sN -H "$A" "$E/batches/$batch/events" > /tmp/sse.txt
+          head -c 600 /tmp/sse.txt
+          grep -q '^event: snapshot' /tmp/sse.txt
+          grep -q '^event: complete' /tmp/sse.txt
+          test "$(grep -c '^event: document' /tmp/sse.txt)" -ge 1
           # The documented quick start works as written
           TIMEOUT=120 scripts/demo.sh samples/latex-4-pages.pdf
           # Body-size limit at the edge (layer 1)
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - name: observability profile (metrics, alerts, dashboard, traces)
+        env:
+          COMPOSE_PROFILES: observability
+          OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+        run: |
+          set -euxo pipefail
+          trap 'echo "::error title=observability check failed::line $LINENO: $BASH_COMMAND"' ERR
+          docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
+            prom/prometheus:v3.15.1 check rules /cfg/alerts.yml
+          docker compose up -d
+          python3 scripts/compose_wait.py --timeout 180
+          # Prometheus scrapes the API and every worker
+          for _ in $(seq 1 45); do
+            curl -fsS http://127.0.0.1:9090/api/v1/targets > /tmp/t.json || true
+            jq -e '[.data.activeTargets[] | select(.labels.job=="api" or .labels.job=="worker")]
+              | (length >= 2) and all(.health == "up")' /tmp/t.json >/dev/null && break
+            sleep 2
+          done
+          jq -c '[.data.activeTargets[] | {job: .labels.job, health, lastError}]' /tmp/t.json
+          jq -e '[.data.activeTargets[] | select(.labels.job=="api" or .labels.job=="worker")]
+            | (length >= 2) and all(.health == "up")' /tmp/t.json
+          curl -fsS http://127.0.0.1:9090/api/v1/rules | jq -e '[.data.groups[].rules[]] | length >= 10'
+          # Grafana: dashboard provisioned and the Prometheus datasource works
+          curl -fsS http://127.0.0.1:3000/api/dashboards/uid/async-pdf-processor \
+            | jq -e '.dashboard.panels | length > 20'
+          curl -fsS -u "admin:admin" http://127.0.0.1:3000/api/datasources/uid/prometheus/health \
+            | jq -e '.status == "OK"'
+          # A traced upload reaches Jaeger from both the API and the worker
+          A="Authorization: Bearer ${API_KEY}"
+          E=http://localhost:8080/api/v1
+          curl -fsS -H "$A" -F parser=pypdf -F files=@samples/latex-4-pages.pdf "$E/documents" > /tmp/up4.json
+          for _ in $(seq 1 45); do
+            curl -fsS http://127.0.0.1:16686/api/services > /tmp/svc.json || true
+            jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' \
+              /tmp/svc.json >/dev/null && break
+            sleep 2
+          done
+          cat /tmp/svc.json
+          jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' /tmp/svc.json
       - name: diagnostics as annotations (readable via the checks API)
         if: failure()
         run: |

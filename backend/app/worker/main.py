@@ -24,6 +24,7 @@ from app.llm.client import GeminiClient, build_gemini_client
 from app.llm.quota import LlmQuota
 from app.observability.logging import configure_logging
 from app.observability.metrics import WORKER_UP
+from app.observability.tracing import configure_tracing, shutdown_tracing
 from app.parsers.base import Parser
 from app.parsers.gemini_parser import GeminiParser
 from app.parsers.pypdf_parser import PyPdfParser
@@ -257,6 +258,7 @@ class Worker:
             with contextlib.suppress(Exception):
                 await self.llm.aclose()
         await self.redis.aclose()
+        shutdown_tracing()
         logger.info("worker stopped", extra={"consumer": self.consumer})
 
 
@@ -268,6 +270,7 @@ async def _main() -> None:
         service=f"{settings.service_name}-worker",
         env=settings.app_env.value,
     )
+    configure_tracing(settings, f"{settings.service_name}-worker")
     start_http_server(settings.metrics_port)
     worker = Worker(settings)
     loop = asyncio.get_running_loop()

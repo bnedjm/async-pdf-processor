@@ -301,3 +301,30 @@ async def test_job_of_deleted_document_is_acked_immediately(store: PipelineStore
     await _settle(runner)
     assert await _pending(store, Lane.PARSE_PYPDF) == []
     assert await store.redis.xlen(store.keys.stream(Lane.SUMMARIZE)) == 0
+
+
+async def test_leader_samples_queue_gauges_and_clears_them_when_demoted(
+    store: PipelineStore, tmp_path: Path
+) -> None:
+    from prometheus_client import REGISTRY
+
+    await _doc(store)
+    await _deliver(store, Lane.PARSE_PYPDF)  # 1 pending
+    await store.redis.xadd(store.keys.stream(Lane.PARSE_PYPDF), {"doc_id": "x"})  # 1 lag
+    maintenance = Maintenance(
+        settings=store.settings, store=store, storage=LocalStorage(tmp_path), consumer="c1"
+    )
+    assert await maintenance.tick()
+    stream = store.keys.stream(Lane.PARSE_PYPDF)
+
+    def sample(name: str) -> float | None:
+        return REGISTRY.get_sample_value(name, {"stream": stream})
+
+    assert sample("stream_length") == 2
+    assert sample("stream_pending") == 1
+    assert sample("stream_lag") == 1
+    assert (sample("stream_oldest_pending_age_seconds") or 0) >= 0
+
+    await store.redis.set(store.keys.leader("maintenance"), "someone-else", px=60_000)
+    assert not await maintenance.tick()
+    assert sample("stream_length") is None

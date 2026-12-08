@@ -104,3 +104,22 @@ CIRCUIT_STATE = Gauge(
     multiprocess_mode="max",
 )
 LANE_PAUSED = Gauge("lane_paused", "1 while a lane stops reading (circuit open)", ["lane"])
+
+# --- API: realtime and ingest (M7) ---------------------------------------------------
+SSE_CONNECTIONS = Gauge("sse_connections", "Open SSE streams", multiprocess_mode="livesum")
+UPLOAD_FILES = Counter(
+    "upload_files_total", "Uploaded files by parser and outcome", ["parser", "outcome"]
+)
+UPLOAD_BYTES = Counter("upload_bytes_total", "Bytes of accepted uploads")
+RATE_LIMITED = Counter("rate_limited_total", "Uploads refused by admission control", ["kind"])
+IDEMPOTENT_REPLAYS = Counter(
+    "idempotent_replays_total", "Uploads answered from the idempotency store"
+)
+
+# --- Worker: queue gauges, sampled by the maintenance leader (docs/09 §1) -------------
+STREAM_LENGTH = Gauge("stream_length", "Entries in a stream", ["stream"])
+STREAM_PENDING = Gauge("stream_pending", "Delivered but not acked jobs", ["stream"])
+STREAM_LAG = Gauge("stream_lag", "Entries not yet delivered to the group", ["stream"])
+STREAM_OLDEST_PENDING_AGE = Gauge(
+    "stream_oldest_pending_age_seconds", "Idle time of the oldest pending job", ["stream"]
+)

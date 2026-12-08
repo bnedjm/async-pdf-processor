@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from opentelemetry.trace import SpanKind
 from redis.asyncio import Redis
 
 from app.domain.clock import parse_iso, utcnow
@@ -33,6 +34,7 @@ from app.observability.metrics import (
     LEASE_LOST,
     RECLAIMED,
 )
+from app.observability.tracing import context_from, span
 from app.parsers.sandbox import SandboxError
 from app.pipeline.errors import LeaseLostError, PermanentError, TransientError
 from app.pipeline.jobs import JobMessage, UnsupportedSchemaError
@@ -219,8 +221,21 @@ class LaneRunner:
             await self.store.ack(self.lane, job.message_id)
             return "skipped"
         try:
-            async with asyncio.timeout(self.deadline_seconds):
-                await self.handler.handle(job, doc, token)
+            with span(
+                f"{self.lane.value} job",
+                kind=SpanKind.CONSUMER,
+                context=context_from(doc.trace_parent),
+                attributes={
+                    "doc_id": job.doc_id,
+                    "batch_id": job.batch_id,
+                    "lane": self.lane.value,
+                    "delivery": deliveries,
+                    "fence": token.fence,
+                    "messaging.message.id": job.message_id,
+                },
+            ):
+                async with asyncio.timeout(self.deadline_seconds):
+                    await self.handler.handle(job, doc, token)
         except PermanentError as exc:
             return await self._fail(job, token, exc.code, exc.message, deliveries)
         except SandboxError as exc:

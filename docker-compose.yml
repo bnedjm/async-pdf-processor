@@ -34,6 +34,19 @@ x-app-env: &app-env
   GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-minimal}
   LLM_MAX_WAIT_SECONDS: ${LLM_MAX_WAIT_SECONDS:-60}
   LLM_ALLOW_UNPAID_IN_PRODUCTION: ${LLM_ALLOW_UNPAID_IN_PRODUCTION:-false}
+  # Traces (optional): http://jaeger:4318 with the `observability` profile.
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+
+# Observability containers (`--profile observability`): writable data dirs, so no
+# read-only root, but the same privilege limits and log rotation.
+x-observability: &observability
+  profiles: [observability]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
 
 services:
   redis:
@@ -197,16 +210,71 @@ services:
       timeout: 3s
       retries: 5
 
+
+  # --- observability profile (docs/09): `docker compose --profile observability up -d`
+  prometheus:
+    <<: *observability
+    image: prom/prometheus:v3.15.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    networks: [public, app, data, observability]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  grafana:
+    <<: *observability
+    image: grafana/grafana:13.3.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/async-pdf-processor.json
+      GF_PATHS_DATA: /var/lib/grafana/data
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana/data
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    networks: [public, observability]
+    depends_on:
+      prometheus: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 15
+
+  jaeger:
+    <<: *observability
+    image: jaegertracing/jaeger:2.22.0
+    ports: ["127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"]
+    networks: [public, app, data, observability]
+
 networks:
   public: {}
   app: { internal: true }
   data: { internal: true }
   egress: {}
+  observability: { internal: true }
 
 volumes:
   redis-data: {}
   storage-data: {}
   api-spool: {}
+  prometheus-data: {}
+  grafana-data: {}
 
 secrets:
   redis_api_password: { file: ./secrets/redis_api_password }

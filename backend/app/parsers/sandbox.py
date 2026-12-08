@@ -23,6 +23,7 @@ from typing import Any, TypeVar
 from pebble import ProcessExpired, ProcessPool
 
 from app.observability.metrics import SANDBOX_KILLS
+from app.observability.tracing import span
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,10 @@ class Sandbox:
         self._pool = ProcessPool(**self._options)
 
     async def run(self, fn: Callable[..., T], *args: Any, limit_seconds: float | None = None) -> T:
+        with span("sandbox", function=getattr(fn, "__name__", "?")):
+            return await self._run(fn, *args, limit_seconds=limit_seconds)
+
+    async def _run(self, fn: Callable[..., T], *args: Any, limit_seconds: float | None) -> T:
         try:
             future = self._pool.schedule(
                 fn, args=args, timeout=limit_seconds or self.timeout_seconds

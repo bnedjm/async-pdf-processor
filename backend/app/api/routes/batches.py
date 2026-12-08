@@ -66,15 +66,24 @@ async def list_batches(
     )
 
 
-@router.get("/batches/{batch_id}", response_model=BatchOut)
-async def get_batch(batch_id: str, services: ServicesDep, principal: PrincipalDep) -> BatchOut:
-    batch, docs = await _load_owned(services, principal.id, batch_id)
-    summary = _summary(batch, docs)
+def batch_out(
+    batch: BatchRecord, docs: list[DocumentRecord], last_event_id: str | None
+) -> BatchOut:
     return BatchOut(
-        **summary.model_dump(),
-        last_event_id=await services.repo.last_event_id(batch.batch_id),
+        **_summary(batch, docs).model_dump(),
+        last_event_id=last_event_id,
         documents=[DocumentOut.from_record(d) for d in docs],
     )
+
+
+@router.get("/batches/{batch_id}", response_model=BatchOut)
+async def get_batch(batch_id: str, services: ServicesDep, principal: PrincipalDep) -> BatchOut:
+    # Read the event id before the state: an event landing in between is then replayed
+    # after this snapshot (harmless) instead of being skipped by a client that resumes
+    # from last_event_id.
+    last_event_id = await services.repo.last_event_id(batch_id) if is_uuid(batch_id) else None
+    batch, docs = await _load_owned(services, principal.id, batch_id)
+    return batch_out(batch, docs, last_event_id)
 
 
 @router.delete("/batches/{batch_id}", status_code=204, response_class=Response)
