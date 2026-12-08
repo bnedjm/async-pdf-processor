@@ -16,7 +16,7 @@ Reference specs for **async-pdf-processor** (specs **v2**, production-grade). Th
 | 10 | [Testing & delivery](10-testing-and-delivery.md) | Test strategy, quality gates, CI/CD |
 | — | [Design review 2026-12-07](reviews/2026-12-07-principal-design-review.md) | Principal review of v1 and how each finding was resolved |
 | — | [M1 retrospective](reviews/2026-12-07-m1-retrospective.md) | What shipped, issues found, lessons and process changes, carried-forward items |
-| — | [Runbooks](runbooks/) | [Local development](runbooks/local-development.md), [queue stalled](runbooks/queue-stalled.md), [dead letters](runbooks/dead-letters.md), [Gemini](runbooks/gemini.md) (keys, limits, quota, circuit), [poison PDFs](runbooks/poison-pdf.md), [Redis memory high](runbooks/redis-memory-high.md), [rotate secrets](runbooks/rotate-secrets.md) |
+| — | [Runbooks](runbooks/) | [Local development](runbooks/local-development.md), [queue stalled](runbooks/queue-stalled.md), [dead letters](runbooks/dead-letters.md), [Gemini](runbooks/gemini.md) (keys, limits, quota, circuit), [poison PDFs](runbooks/poison-pdf.md), [Redis memory high](runbooks/redis-memory-high.md), [Redis backup and restore](runbooks/redis-backup-restore.md), [rotate secrets](runbooks/rotate-secrets.md) |
 
 ## Architecture decision records
 

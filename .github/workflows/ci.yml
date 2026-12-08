@@ -84,6 +84,12 @@ jobs:
           KEY=$(python3 scripts/create_api_key.py --id ci-user --file /tmp/keys.json)
           [[ "$KEY" == app_* ]]
           python3 scripts/create_api_key.py --revoke ci-user --file /tmp/keys.json
+      - name: alert rules check and unit tests (promtool)
+        run: |
+          for cmd in "check rules /cfg/alerts.yml" "test rules /cfg/alerts.test.yml"; do
+            docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
+              prom/prometheus:v3.15.1 $cmd
+          done
 
   frontend:
     name: frontend · types, lint, tests, build
@@ -284,6 +290,39 @@ jobs:
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - name: Redis backup and restore rehearsal (docs/runbooks/redis-backup-restore.md)
+        run: |
+          set -euxo pipefail
+          trap 'echo "::error title=backup/restore rehearsal failed::line $LINENO: $BASH_COMMAND"' ERR
+          A="Authorization: Bearer ${API_KEY}"
+          E=http://localhost:8080/api/v1
+          upload() {
+            curl -fsS -H "$A" -F parser=pypdf -F files=@samples/latex-4-pages.pdf "$E/documents" \
+              | jq -r '.documents[0].id'
+          }
+          wait_completed() {
+            for _ in $(seq 1 60); do
+              test "$(curl -s -H "$A" "$E/documents/$1" | jq -r .status)" = "completed" && return 0
+              sleep 1
+            done
+            return 1
+          }
+          kept=$(upload); wait_completed "$kept"
+          curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/before.md
+          mkdir -p /tmp/backups
+          scripts/redis_backup.sh backup /tmp/backups/redis.tgz
+          # Written after the backup: the restore must not bring it back.
+          later=$(upload); wait_completed "$later"
+          # Lose Redis entirely: container and volume.
+          docker compose stop api worker redis
+          docker compose rm -f redis
+          docker volume rm async-pdf-processor_redis-data
+          scripts/redis_backup.sh restore /tmp/backups/redis.tgz
+          curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/after.md
+          cmp /tmp/before.md /tmp/after.md
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/documents/$later")" = "404"
+          # The restored instance still takes and finishes work (streams, groups, scripts).
+          again=$(upload); wait_completed "$again"
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
@@ -312,8 +351,6 @@ jobs:
         run: |
           set -euxo pipefail
           trap 'echo "::error title=observability check failed::line $LINENO: $BASH_COMMAND"' ERR
-          docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
-            prom/prometheus:v3.15.1 check rules /cfg/alerts.yml
           docker compose up -d
           python3 scripts/compose_wait.py --timeout 180
           # Prometheus scrapes the API and every worker

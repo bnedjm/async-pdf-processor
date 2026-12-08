@@ -1,0 +1,238 @@
+# Unit tests for alerts.yml (M9: every alert fired on purpose, plus the cases that must
+# stay quiet). Run in CI:
+#   docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
+#     prom/prometheus:v3.15.1 test rules /cfg/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- ApiErrorBudgetBurn -------------------------------------------------------------
+  - name: 5xx at about 9 % burns the budget fast
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="/api/v1/batches/{batch_id}", method="GET", status="200"}'
+        values: "0+100x90"
+      - series: 'http_requests_total{route="/api/v1/batches/{batch_id}", method="GET", status="500"}'
+        values: "0+10x90"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: ApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: API 5xx responses are burning the 99.9 % error budget
+              runbook: docs/runbooks/queue-stalled.md
+
+  - name: 5xx at 0.05 % stays within the budget
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="/api/v1/batches/{batch_id}", method="GET", status="200"}'
+        values: "0+2000x420"
+      - series: 'http_requests_total{route="/api/v1/batches/{batch_id}", method="GET", status="500"}'
+        values: "0+1x420"
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: ApiErrorBudgetBurn
+        exp_alerts: []
+
+  # --- ApiLatencyHigh -----------------------------------------------------------------
+  - name: read p99 between 300 and 500 ms for 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}", method="GET", le="0.3"}'
+        values: "0+0x30"
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}", method="GET", le="0.5"}'
+        values: "0+100x30"
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}", method="GET", le="+Inf"}'
+        values: "0+100x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ApiLatencyHigh
+        exp_alerts: [] # pending: `for: 10m` not yet satisfied
+      - eval_time: 25m
+        alertname: ApiLatencyHigh
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: p99 latency of read routes above 300 ms
+
+  - name: long-lived SSE streams don't count as slow reads
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}/events", method="GET", le="0.3"}'
+        values: "0+0x30"
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}/events", method="GET", le="+Inf"}'
+        values: "0+10x30"
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}", method="GET", le="0.3"}'
+        values: "0+100x30"
+      - series: 'http_request_duration_seconds_bucket{route="/api/v1/batches/{batch_id}", method="GET", le="+Inf"}'
+        values: "0+100x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ApiLatencyHigh
+        exp_alerts: []
+
+  # --- PypdfLaneSlow ------------------------------------------------------------------
+  - name: PyPDF jobs wait 10 to 30 s
+    interval: 1m
+    input_series:
+      - series: 'lane_queue_wait_seconds_bucket{lane="parse_pypdf", le="10"}'
+        values: "0+0x40"
+      - series: 'lane_queue_wait_seconds_bucket{lane="parse_pypdf", le="30"}'
+        values: "0+10x40"
+      - series: 'lane_queue_wait_seconds_bucket{lane="parse_pypdf", le="+Inf"}'
+        values: "0+10x40"
+      # A slow Gemini lane is expected (quota) and must not trigger this alert.
+      - series: 'lane_queue_wait_seconds_bucket{lane="parse_gemini", le="30"}'
+        values: "0+0x40"
+      - series: 'lane_queue_wait_seconds_bucket{lane="parse_gemini", le="+Inf"}'
+        values: "0+10x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PypdfLaneSlow
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: PyPDF jobs wait more than 20 s before starting (p95)
+
+  # --- QueueStalled -------------------------------------------------------------------
+  - name: a job pending for more than 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'stream_oldest_pending_age_seconds{stream="parse_pypdf"}'
+        values: "1000x15"
+      - series: 'stream_oldest_pending_age_seconds{stream="summarize"}'
+        values: "30x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: QueueStalled
+        exp_alerts:
+          - exp_labels: { severity: page, stream: parse_pypdf }
+            exp_annotations:
+              summary: parse_pypdf is not making progress
+              runbook: docs/runbooks/queue-stalled.md
+
+  - name: lag grows while no job finishes
+    interval: 1m
+    input_series:
+      - series: 'stream_lag{stream="summarize"}'
+        values: "0+1x30"
+      - series: 'lane_jobs_total{lane="summarize", outcome="completed"}'
+        values: "5x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: QueueStalled
+        exp_alerts:
+          - exp_labels: { severity: page, stream: summarize }
+            exp_annotations:
+              summary: summarize is not making progress
+              runbook: docs/runbooks/queue-stalled.md
+
+  - name: lag grows but jobs keep finishing (busy, not stalled)
+    interval: 1m
+    input_series:
+      - series: 'stream_lag{stream="summarize"}'
+        values: "0+1x30"
+      - series: 'lane_jobs_total{lane="summarize", outcome="completed"}'
+        values: "0+3x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: QueueStalled
+        exp_alerts: []
+
+  # --- NoWorkers ----------------------------------------------------------------------
+  - name: every worker down
+    interval: 1m
+    input_series:
+      - series: 'up{job="worker", instance="worker-1:9100"}'
+        values: "0x10"
+      - series: 'worker_up{instance="worker-1:9100"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NoWorkers
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: No worker is up
+              runbook: docs/runbooks/queue-stalled.md
+
+  - name: one of two workers down is not an outage
+    interval: 1m
+    input_series:
+      - series: 'up{job="worker", instance="worker-1:9100"}'
+        values: "0x10"
+      - series: 'up{job="worker", instance="worker-2:9100"}'
+        values: "1x10"
+      - series: 'worker_up{instance="worker-2:9100"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NoWorkers
+        exp_alerts: []
+
+  # --- the counters and gauges --------------------------------------------------------
+  - name: dead letters, poison PDFs, circuit, retention, reconciler
+    interval: 1m
+    input_series:
+      - series: 'dead_letter_total{lane="parse_pypdf", code="parse_failed"}'
+        values: "0+1x90"
+      - series: 'sandbox_kills_total{reason="timeout"}'
+        values: "0+1x90"
+      - series: 'llm_circuit_state{instance="worker-1:9100"}'
+        values: "2x90"
+      - series: "object_retention_overdue_seconds"
+        values: "4000x90"
+      - series: 'reconciled_total{lane="parse_pypdf"}'
+        values: "0x60 1x30"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: DeadLettersIncreasing
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: More than 5 jobs dead-lettered in 15 minutes
+              runbook: docs/runbooks/dead-letters.md
+      - eval_time: 70m
+        alertname: PoisonPdfs
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: The sandbox killed more than 10 parsers in an hour
+              runbook: docs/runbooks/poison-pdf.md
+      - eval_time: 70m
+        alertname: LlmCircuitOpen
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: The Gemini circuit has been open for 15 minutes (LLM work is waiting)
+              runbook: docs/runbooks/gemini.md
+      - eval_time: 70m
+        alertname: RetentionOverdue
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: Uploads are kept more than an hour past their 24 h retention
+              runbook: docs/runbooks/queue-stalled.md
+      - eval_time: 70m
+        alertname: ReconcilerActive
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: The reconciler re-drove stuck documents (should normally be zero)
+              runbook: docs/runbooks/queue-stalled.md
+      - eval_time: 50m
+        alertname: ReconcilerActive
+        exp_alerts: []
+
+  - name: a half-open circuit (probing) is not an outage
+    interval: 1m
+    input_series:
+      - series: 'llm_circuit_state{instance="worker-1:9100"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LlmCircuitOpen
+        exp_alerts: []

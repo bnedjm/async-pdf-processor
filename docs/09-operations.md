@@ -124,7 +124,8 @@ latency-monitor-threshold 100
 
 ## 6. Backup and disaster recovery
 
-- **Redis:** RDB snapshot every hour (kept 24 h) plus AOF. RPO ≤ 1 s for a process crash and ≤ 1 h if the disk is lost. RTO target: 15 min.
+- **Redis, process or host crash:** AOF with `appendfsync everysec` plus an hourly RDB on the same volume. RPO ≤ 1 s.
+- **Redis, volume lost:** only an off-host copy helps, and the RDB on the volume is not one. With Compose, take cold backups with `scripts/redis_backup.sh` ([runbook](runbooks/redis-backup-restore.md), about a minute of downtime each, rehearsed in CI on every change); the RPO is the time since the last one. With a managed Redis, use its snapshots or a replica, which need no downtime. Since results live 24 h, a daily backup bounds the loss to one day of results; most deployments can instead accept re-uploading. RTO target: 15 min.
 - **Object storage (SeaweedFS):** objects only last 24 h, so there are no backups, by design. A lost object makes its jobs fail with `object_not_found`.
 - **Why this is acceptable:** results are temporary and can be regenerated while the source PDF still exists. This is documented as acceptable for the product.
 
@@ -144,5 +145,6 @@ latency-monitor-threshold 100
 | [`gemini.md`](runbooks/gemini.md) | Key, limits and model checks; quota exhausted or circuit open (pending work resumes when the circuit closes) |
 | [`poison-pdf.md`](runbooks/poison-pdf.md) | `sandbox_kills_total` rising: find the documents and hashes, decide whether to raise limits or leave them failed |
 | [`redis-memory-high.md`](runbooks/redis-memory-high.md) | Find large keys (`--memkeys`, as the `worker` user: there is no admin user at runtime), lower the TTL, scale `maxmemory` |
+| [`redis-backup-restore.md`](runbooks/redis-backup-restore.md) | Cold backup and restore with `scripts/redis_backup.sh`; what to expect after a restore. Rehearsed in CI |
 | [`rotate-secrets.md`](runbooks/rotate-secrets.md) | API keys (no restart), Gemini key, Redis ACL passwords, S3 identities |
 | [`local-development.md`](runbooks/local-development.md) | Local stack, demo script, common local problems |
