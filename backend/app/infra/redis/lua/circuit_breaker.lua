@@ -73,6 +73,8 @@ end
 if redis.call('GET', KEYS[2]) == ARGV[6] then
   return {1, 0, 'half_open'}  -- the probe owner retrying
 end
+-- Another request is probing: re-check soon (its result closes or reopens the circuit),
+-- rather than waiting for the probe key's TTL, which only bounds a lost probe.
 local ttl = redis.call('PTTL', KEYS[2])
 if ttl < 0 then ttl = probe_ttl end
-return {0, ttl, 'half_open'}
+return {0, math.min(ttl, 1000), 'half_open'}

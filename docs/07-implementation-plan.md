@@ -166,6 +166,7 @@
 > - **Found while testing:**
 >   - The reduce step recursed forever when two part summaries were together larger than the single-pass limit. Two summaries are now always combined directly.
 >   - The SDK (3.7) sends through `httpx2`, not `httpx`, so network errors slipped past the transient mapping. Both are mapped now.
+>   - The first local run against Google (503 "high demand") showed two requests from one worker going out together as the half-open probe: the probe was owned per worker. It is owned per request now, and other requests re-check every second while it runs instead of waiting out the probe's TTL.
 >   - The first fix for that imported `httpx`, which is only a dev dependency: the worker image crashed at import (CI e2e and the first local run). Both modules are now optional imports, and CI imports the app with runtime dependencies only.
 > - **Changed from the plan:**
 >   - Temperature stays at the provider default (Google's Gemini 3 guidance), not 0.

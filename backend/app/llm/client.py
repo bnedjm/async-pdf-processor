@@ -23,6 +23,7 @@ import importlib
 import logging
 import random
 import re
+import secrets
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -187,10 +188,10 @@ class GeminiClient:
             ),
         )
 
-    async def _wait_for_circuit(self) -> None:
+    async def _wait_for_circuit(self, request_id: str) -> None:
         waited = 0.0
         while True:
-            check = await self.circuit.check()
+            check = await self.circuit.check(request_id)
             if check.allowed:
                 return
             if waited + check.wait_seconds > self.settings.llm_max_wait_seconds:
@@ -213,8 +214,10 @@ class GeminiClient:
         TransientError subclass once retries are exhausted."""
         attempts = self.settings.llm_max_retries + 1
         config = self._config(system_instruction, max_output_tokens)
+        # Retries of this request keep the half-open probe; other requests don't get it.
+        request_id = f"{self.circuit.caller}:{secrets.token_hex(6)}"
         for attempt in range(1, attempts + 1):
-            await self._wait_for_circuit()
+            await self._wait_for_circuit(request_id)
             try:
                 await self.quota.acquire(
                     estimated_input_tokens, max_wait=self.settings.llm_max_wait_seconds

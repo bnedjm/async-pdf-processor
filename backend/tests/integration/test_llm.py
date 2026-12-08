@@ -197,6 +197,25 @@ async def test_half_open_allows_exactly_one_probe(
     assert all(c.allowed for c in await asyncio.gather(*(b.check() for b in breakers)))
 
 
+async def test_half_open_probe_is_per_request_not_per_worker(
+    make_settings: Callable[..., Settings], scripts: ScriptRegistry
+) -> None:
+    """Regression (M5 local run): two jobs in one worker both went out as "the probe"."""
+    settings = make_settings(cb_failure_threshold=1, cb_open_seconds=1, llm_max_wait_seconds=10)
+    models = FakeModels(default=response("ok"), delay=0.5)
+    client = make_client(settings, scripts, models, caller="one-worker")
+    await client.circuit.record_failure("down")
+    await asyncio.sleep(1.1)  # half-open now
+    started = time.monotonic()
+    task_a = asyncio.create_task(_generate(client, "a"))
+    task_b = asyncio.create_task(_generate(client, "b"))
+    await asyncio.sleep(0.3)
+    assert len(models.calls) == 1  # only the probe is in flight
+    await asyncio.gather(task_a, task_b)
+    assert len(models.calls) == 2  # the second went out after the probe closed the circuit
+    assert time.monotonic() - started >= 0.5
+
+
 async def test_circuit_wait_longer_than_max_raises(
     make_settings: Callable[..., Settings], scripts: ScriptRegistry
 ) -> None:

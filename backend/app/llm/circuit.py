@@ -47,7 +47,9 @@ class CircuitBreaker:
         self.probe_ttl_seconds = probe_ttl_seconds
         self.caller = caller
 
-    async def _op(self, op: str, *, open_ms: float | None = None, reason: str = "") -> Any:
+    async def _op(
+        self, op: str, *, open_ms: float | None = None, reason: str = "", owner: str = ""
+    ) -> Any:
         raw = await self.scripts.call(
             "circuit_breaker",
             self._keys,
@@ -57,7 +59,7 @@ class CircuitBreaker:
                 int(self.open_seconds * 1000 if open_ms is None else open_ms),
                 int(self.probe_ttl_seconds * 1000),
                 reason,
-                self.caller,
+                owner or self.caller,
             ],
         )
         result = CircuitCheck(
@@ -66,9 +68,12 @@ class CircuitBreaker:
         CIRCUIT_STATE.labels(provider=self.provider).set(_GAUGE[result.state])
         return result
 
-    async def check(self) -> CircuitCheck:
-        """May this caller send a request now? Takes the half-open probe if available."""
-        result: CircuitCheck = await self._op("check")
+    async def check(self, request_id: str = "") -> CircuitCheck:
+        """May this request be sent now? In half-open, takes the probe if it is free.
+
+        The probe belongs to one *request* (``request_id``), not to a worker: several
+        jobs in the same worker must not all count as the probe owner."""
+        result: CircuitCheck = await self._op("check", owner=request_id)
         return result
 
     async def peek(self) -> CircuitCheck:
