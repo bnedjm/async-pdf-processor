@@ -1,6 +1,13 @@
 # Production edge: TLS termination + HTTP->HTTPS redirect. Rendered with envsubst.
+# Re-resolve `api` at runtime (Docker's DNS): a recreated or rescaled API container
+# gets a new address, and an address resolved once at startup would send traffic to a
+# dead IP (502) until nginx restarts. `resolve` needs the shared-memory zone.
+resolver 127.0.0.11 valid=10s ipv6=off;
+resolver_timeout 5s;
+
 upstream api_upstream {
-    server api:8000;
+    zone api_upstream 64k;
+    server api:8000 resolve;
     keepalive 32;
 }
 

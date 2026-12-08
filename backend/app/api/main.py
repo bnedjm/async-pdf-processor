@@ -104,6 +104,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         # (OTEL_EXPORTER_OTLP_ENDPOINT). Probes and scrapes are excluded; metrics and
         # logs stay with Prometheus and our structured logs.
         telemetry={
+            "auto_configure": False,  # our provider (configure_tracing) is the only exporter
             "exclude": _untraced,
             "metrics": False,
             "logs": False,

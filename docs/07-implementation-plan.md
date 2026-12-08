@@ -248,6 +248,7 @@
 >   - Trim detection: `XTRIM` doesn't update `max-deleted-entry-id` on Redis 7.0; detection now uses `entries-added` − `length`.
 >   - Resume checked for completion before replaying, which dropped the missed events of a finished batch.
 >   - Grafana's data volume was mounted at a path the image doesn't own (crash loop in CI).
+>   - **The edge resolved `api` once at startup:** after `api` was recreated with a new IP (as the runbooks' `--force-recreate api worker` does), nginx kept proxying to the dead address (502, or hangs). CI's observability step caught it. The edge now re-resolves through Docker's DNS (`server api:8000 resolve`, nginx ≥ 1.27.3), and every request in that CI step has a time limit.
 > - **Changed from the plan:**
 >   - Request spans come from **FastAPI's native OpenTelemetry** (0.165) instead of our own middleware span, which would have duplicated them.
 >   - The trace parent lives on the document instead of in each job message (09 §1).
