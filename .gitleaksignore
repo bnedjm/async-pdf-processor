@@ -1,2 +1,5 @@
 # False positive: a fake test fixture value that looked high-entropy (replaced in a later commit).
 50966ee5120b0281ecc09924cc1f473583379447:backend/tests/unit/test_config.py:generic-api-key:16
+# Not a secret: the local Grafana's default dev password (loopback-only, observability
+# profile) in a CI check; removed in the next commit (the check uses the anonymous proxy).
+f294cc30dad3f5fedaaec4cf1779133f3528b981:.github/workflows/ci.yml:curl-auth-user:238

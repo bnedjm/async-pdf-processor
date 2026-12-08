@@ -256,10 +256,12 @@ jobs:
           jq -e '.data | (index("async-pdf-processor-api") != null) and (index("async-pdf-processor-worker") != null)' /tmp/svc.json
       - name: diagnostics as annotations (readable via the checks API)
         if: failure()
+        env:
+          COMPOSE_PROFILES: observability
         run: |
           enc() { sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}'; }
           echo "::error title=compose ps::$(docker compose ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}' | enc)"
-          for svc in redis storage storage-init api worker edge; do
+          for svc in redis storage storage-init api worker edge prometheus grafana jaeger; do
             echo "::error title=logs ${svc}::$(docker compose logs --no-color --tail 25 "$svc" 2>&1 | cut -c1-600 | enc)"
           done
       - name: logs
