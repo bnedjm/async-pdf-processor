@@ -292,52 +292,46 @@ jobs:
           test "$code" = "413"
       - name: "diagnose (temporary): AOF transactions across a Redis 7.4 restart"
         continue-on-error: true
+        shell: bash {0}
         run: |
           #!/usr/bin/env bash
           # Temporary (M9): bisect AOF transaction loss across a restart: ACL shape x workload.
-          set -uo pipefail
+          set +e
           image=redis:7.4.12-alpine
           rules=$(python3 -c "import yaml; print(yaml.safe_load(open('docker-compose.yml'))['services']['redis']['environment']['REDIS_ACL_API_RULES'])")
-          echo "real api rules: $rules"
-          w_tx='MULTI
-          SET k 1
-          EXEC'
-          w_lua="EVAL \"local t = redis.call('TIME'); redis.call('HSET', KEYS[1], 'ts', t[1]); redis.call('PEXPIRE', KEYS[1], 600000); redis.call('XADD', KEYS[2], 'MAXLEN', '~', '100', '*', 'f', 'v'); return 1\" 2 k s"
-          w_stream='XGROUP CREATE st g $ MKSTREAM
-          XADD st * f v
-          MULTI
-          XADD st * f v2
-          SET k 1
-          EXEC
-          XREADGROUP GROUP g c1 COUNT 1 STREAMS st >
-          XACK st g 0-1'
-          for acl in real default_allperms app_allperms; do
-            for w in tx lua stream; do
+          workload() {
+            case $1 in
+              tx_set) printf 'MULTI\nSET k 1\nEXEC\n' | cli ;;
+              lua_time) cli EVAL "local t = redis.call('TIME'); redis.call('HSET', KEYS[1], 'ts', t[1]); redis.call('PEXPIRE', KEYS[1], 600000); return 1" 1 k ;;
+              lua_xadd) cli EVAL "redis.call('XADD', KEYS[1], 'MAXLEN', '~', '100', '*', 'f', 'v'); return 1" 1 s ;;
+              readgroup) printf 'XGROUP CREATE st g $ MKSTREAM\nXADD st * f v\nXREADGROUP GROUP g c1 COUNT 1 STREAMS st >\n' | cli ;;
+              lua_xclaim) printf 'XGROUP CREATE st g $ MKSTREAM\nXADD st 1-1 f v\nXREADGROUP GROUP g c1 COUNT 1 STREAMS st >\n' | cli
+                          cli EVAL "return redis.call('XCLAIM', KEYS[1], 'g', 'c2', 0, '1-1')" 1 st ;;
+            esac
+          }
+          for acl in real default_allperms; do
+            for w in tx_set lua_time lua_xadd readgroup lua_xclaim; do
               d=$(mktemp -d); mkdir -p "$d/data" "$d/acl"; chmod -R 777 "$d"
               case $acl in
                 real) printf 'user default off\nuser healthcheck on nopass -@all +ping\nuser api on >pw %s\n' "$rules" > "$d/acl/users.acl" ;;
-                default_allperms) printf 'user default on #%s ~* &* +@all\nuser api on >pw %s\n' "$(head -c 32 /dev/urandom | sha256sum | cut -d" " -f1)" "$rules" > "$d/acl/users.acl" ;;
-                app_allperms) printf 'user default off\nuser api on >pw ~* &* +@all\n' > "$d/acl/users.acl" ;;
+                default_allperms) printf 'user default on #%s ~* &* +@all\nuser api on >pw %s\n' "$(head -c 32 /dev/urandom | sha256sum | cut -d' ' -f1)" "$rules" > "$d/acl/users.acl" ;;
               esac
               start() { docker run -d --name diag -v "$d/data:/data" -v "$d/acl:/tmp/redis" -v "$PWD/infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro" "$image" redis-server /usr/local/etc/redis/redis.conf >/dev/null; sleep 1.5; }
               cli() { docker exec -i diag redis-cli --user api --pass pw --no-auth-warning "$@"; }
               start
-              case $w in
-                tx) printf '%s\n' "$w_tx" | cli >/dev/null ;;
-                lua) eval "cli $w_lua" >/dev/null ;;
-                stream) printf '%s\n' "$w_stream" | cli > /tmp/out.txt; grep -i err /tmp/out.txt ;;
-              esac
+              workload "$w" > /tmp/out.txt 2>&1
+              errs=$(grep -ci "err\|noperm" /tmp/out.txt)
               sleep 1.2
               before=$(cli dbsize)
               docker stop diag >/dev/null; docker rm diag >/dev/null
               start
               after=$(cli dbsize)
-              echo "acl=$acl workload=$w keys_before=$before keys_after=$after noperm=$(docker logs diag 2>&1 | grep -c NOPERM)"
-              docker logs diag 2>&1 | grep -m1 NOPERM | cut -c1-300
+              echo "RESULT acl=$acl workload=$w client_errors=$errs keys_before=$before keys_after=$after noperm_on_load=$(docker logs diag 2>&1 | grep -c NOPERM)"
+              docker logs diag 2>&1 | grep -m1 NOPERM | cut -c1-200
               docker rm -f diag >/dev/null
             done
           done
-          echo "--- AOF commands (first 40 command names) from the last case"
+          true
       - name: "diagnose (temporary): does a plain Redis restart keep a completed document?"
         continue-on-error: true
         run: |
