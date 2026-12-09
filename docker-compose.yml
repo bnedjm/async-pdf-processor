@@ -84,7 +84,7 @@ services:
   storage:
     <<: *hardening
     deploy: { resources: { limits: { memory: "${STORAGE_MEMORY_LIMIT:-1g}", pids: 512 } } }
-    image: chrislusf/seaweedfs:4.52
+    image: chrislusf/seaweedfs:4.56
     # The image's own entrypoint drops to the non-root owner of /data; ours runs as
     # that user directly (no capabilities needed).
     user: "1000:1000"
@@ -113,7 +113,7 @@ services:
 
   storage-init:
     deploy: { resources: { limits: { memory: 128m, pids: 64 } } }
-    image: chrislusf/seaweedfs:4.52
+    image: chrislusf/seaweedfs:4.56
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
