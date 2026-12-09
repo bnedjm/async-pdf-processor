@@ -276,7 +276,7 @@ services:
   jaeger:
     <<: *observability
     deploy: { resources: { limits: { memory: 1g, pids: 256 } } }
-    image: jaegertracing/jaeger:2.22.0
+    image: jaegertracing/jaeger:2.23.0
     ports: ["127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"]
     networks: [public, app, data, observability]
 
