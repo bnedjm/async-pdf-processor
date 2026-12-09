@@ -93,11 +93,13 @@ async def get_batch(
     principal: PrincipalDep,
     if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
 ) -> Response:
-    # Read the event id before the state: an event landing in between is then replayed
-    # after this snapshot (harmless) instead of being skipped by a client that resumes
-    # from last_event_id.
-    last_event_id = await services.repo.last_event_id(batch_id) if is_uuid(batch_id) else None
-    batch, docs = await _load_owned(services, principal.id, batch_id)
+    if not is_uuid(batch_id):
+        raise BatchNotFound()
+    # The event id is read before the state (see batch_snapshot).
+    last_event_id, found = await services.repo.batch_snapshot(batch_id)
+    if found is None or found[0].owner != principal.id:
+        raise BatchNotFound()
+    batch, docs = found
     body = batch_out(batch, docs, last_event_id)
     # Polling fallback when SSE isn't available (ADR-0008): 304 while nothing changed.
     etag = batch_etag(body)

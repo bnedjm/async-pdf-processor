@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     redis_username: str | None = None
     redis_password: SecretStr | None = None
     redis_pool_size: int = Field(default=50, ge=2)
+    redis_pool_timeout_seconds: float = Field(default=2.0, gt=0)
     key_prefix: str = ""
     result_ttl_seconds: int = Field(default=86_400, ge=60)
     otel_exporter_otlp_endpoint: str | None = None

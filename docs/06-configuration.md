@@ -24,6 +24,7 @@ In production the process won't start if any of these is true:
 | `REDIS_URL` | `redis://redis:6379/0` | Use `rediss://` for TLS |
 | `REDIS_USERNAME` / `REDIS_PASSWORD(_FILE)` | per service | ACL users `api` and `worker` ([08](08-security-and-privacy.md)) |
 | `REDIS_POOL_SIZE` | `50` | General connection pool |
+| `REDIS_POOL_TIMEOUT_SECONDS` | `2.0` | How long a caller waits for a free pooled connection before the API answers 503 `service_unavailable` |
 | `KEY_PREFIX` | `` | |
 | `RESULT_TTL_SECONDS` | `86400` | |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | OTLP/HTTP base URL (spans go to `<url>/v1/traces`). Tracing is off when empty. With the `observability` Compose profile: `http://jaeger:4318` |
@@ -140,6 +141,8 @@ In production the process won't start if any of these is true:
 | `IMAGE_TAG` | `dev` | Tag of the locally built application image |
 | `INIT_ATTEMPTS` | `30` | `storage-init` waits and retries (2 s apart) |
 | `SEAWEED_MASTER` / `SEAWEED_FILER` | `storage:9333` / `storage:8888` | Used by `storage-init`; `weed shell` needs both |
+| `REDIS_MEMORY_LIMIT` / `STORAGE_MEMORY_LIMIT` / `API_MEMORY_LIMIT` / `EDGE_MEMORY_LIMIT` | `1g` / `1g` / `1g` / `256m` | Container memory limits (M9). Redis: `maxmemory` 512 MB plus copy-on-write headroom for persistence |
+| `WORKER_MEMORY_LIMIT` | `3584m` | `SANDBOX_WORKERS` × `SANDBOX_MEMORY_MB` × 2 PDF-parsing lanes + 256 MB ([09 §4](09-operations.md#4-capacity-planning)). Raise it with either setting |
 
 ## Secret files (`./secrets`, git-ignored)
 

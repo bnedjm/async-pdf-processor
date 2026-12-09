@@ -8,6 +8,8 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.domain.errors import (
@@ -15,6 +17,7 @@ from app.domain.errors import (
     MalformedRequest,
     MethodNotAllowed,
     NotFound,
+    ServiceUnavailable,
     ValidationFailed,
 )
 from app.observability.context import request_id
@@ -75,8 +78,19 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
     return problem_response(error, request)
 
 
+async def _redis_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    # Redis unreachable after the client's retries, or no pooled connection free within
+    # REDIS_POOL_TIMEOUT_SECONDS: a transient condition the client should retry, not a bug.
+    logger.warning("redis unavailable", extra={"error": type(exc).__name__})
+    return problem_response(
+        ServiceUnavailable("The data store is busy or unavailable; please retry.", 2), request
+    )
+
+
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error)
+    app.add_exception_handler(RedisConnectionError, _redis_unavailable)
+    app.add_exception_handler(RedisTimeoutError, _redis_unavailable)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     # Unexpected exceptions are rendered by RequestContextMiddleware (keeps the request id).

@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly on main: dependency and image scans catch CVEs published since the last change.
+  schedule:
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read
@@ -81,6 +84,12 @@ jobs:
           KEY=$(python3 scripts/create_api_key.py --id ci-user --file /tmp/keys.json)
           [[ "$KEY" == app_* ]]
           python3 scripts/create_api_key.py --revoke ci-user --file /tmp/keys.json
+      - name: alert rules check and unit tests (promtool)
+        run: |
+          for cmd in "check rules /cfg/alerts.yml" "test rules /cfg/alerts.test.yml"; do
+            docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
+              prom/prometheus:v3.15.1 $cmd
+          done
 
   frontend:
     name: frontend · types, lint, tests, build
@@ -124,7 +133,17 @@ jobs:
           tags: async-pdf-processor:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: trivy scan (HIGH/CRITICAL, fixed only)
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: infra/nginx/Dockerfile
+          load: true
+          tags: async-pdf-processor-edge:ci
+          cache-from: type=gha,scope=edge
+          cache-to: type=gha,mode=max,scope=edge
+      # Both images: fixable HIGH/CRITICAL findings fail the build (as annotations), and
+      # a CycloneDX SBOM of each is kept as an artifact (docs/08 Supply chain).
+      - name: trivy scan, backend
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: async-pdf-processor:ci
@@ -132,14 +151,46 @@ jobs:
           ignore-unfixed: true
           exit-code: "0"
           format: json
-          output: trivy.json
+          output: trivy-backend.json
+      - name: trivy scan, edge
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor-edge:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: trivy-edge.json
       - name: trivy gate (findings become annotations)
         run: |
-          count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' trivy.json)
-          jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? |
-            "::error title=\(.VulnerabilityID) \(.Severity)::\($t) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' trivy.json | head -40
-          echo "fixable HIGH/CRITICAL vulnerabilities: $count"
-          test "$count" -eq 0
+          total=0
+          for report in trivy-backend.json trivy-edge.json; do
+            count=$(jq '[.Results[]?.Vulnerabilities[]?] | length' "$report")
+            jq -r '.Results[]? | .Target as $t | .Vulnerabilities[]? |
+              "::error title=\(.VulnerabilityID) \(.Severity)::\($t) \(.PkgName) \(.InstalledVersion) -> \(.FixedVersion)"' "$report" | head -40
+            echo "$report: fixable HIGH/CRITICAL vulnerabilities: $count"
+            total=$((total + count))
+          done
+          test "$total" -eq 0
+      - name: SBOM, backend (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor:ci
+          scan-type: image
+          format: cyclonedx
+          output: sbom-backend.cdx.json
+      - name: SBOM, edge (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: async-pdf-processor-edge:ci
+          scan-type: image
+          format: cyclonedx
+          output: sbom-edge.cdx.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sbom
+          path: sbom-*.cdx.json
+          if-no-files-found: error
 
   e2e:
     name: e2e · docker compose stack
@@ -239,6 +290,49 @@ jobs:
           head -c $((101*1024*1024)) /dev/zero > /tmp/big.bin
           code=$(curl -s -o /dev/null -w '%{http_code}' -F files=@/tmp/big.bin http://localhost:8080/api/v1/documents)
           test "$code" = "413"
+      - name: Redis restart, backup and restore rehearsal (docs/runbooks/redis-backup-restore.md)
+        run: |
+          set -euxo pipefail
+          trap 'echo "::error title=backup/restore rehearsal failed::line $LINENO: $BASH_COMMAND"' ERR
+          A="Authorization: Bearer ${API_KEY}"
+          E=http://localhost:8080/api/v1
+          upload() {
+            curl -fsS -H "$A" -F parser=pypdf -F files=@samples/latex-4-pages.pdf "$E/documents" \
+              | jq -r '.documents[0].id'
+          }
+          wait_completed() {
+            for _ in $(seq 1 60); do
+              test "$(curl -s -H "$A" "$E/documents/$1" | jq -r .status)" = "completed" && return 0
+              sleep 1
+            done
+            return 1
+          }
+          kept=$(upload); wait_completed "$kept"
+          curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/before.md
+          # A plain restart keeps everything (M9: with a disabled default user, Redis 7.4
+          # dropped the AOF's MULTI/EXEC blocks, i.e. every Lua script's effects, on load).
+          docker compose restart redis
+          docker compose up -d --no-deps --wait redis
+          for _ in $(seq 1 10); do  # the API reconnects on its own; allow it a moment
+            curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/restarted.md && break
+            sleep 1
+          done
+          cmp /tmp/before.md /tmp/restarted.md
+          test "$(docker compose logs redis | grep -c NOPERM)" = "0"
+          mkdir -p /tmp/backups
+          scripts/redis_backup.sh backup /tmp/backups/redis.tgz
+          # Written after the backup: the restore must not bring it back.
+          later=$(upload); wait_completed "$later"
+          # Lose Redis entirely: container and volume.
+          docker compose stop api worker redis
+          docker compose rm -f redis
+          docker volume rm async-pdf-processor_redis-data
+          scripts/redis_backup.sh restore /tmp/backups/redis.tgz
+          curl -fsS -H "$A" "$E/documents/$kept/content" > /tmp/after.md
+          cmp /tmp/before.md /tmp/after.md
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$A" "$E/documents/$later")" = "404"
+          # The restored instance still takes and finishes work (streams, groups, scripts).
+          again=$(upload); wait_completed "$again"
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
@@ -267,8 +361,6 @@ jobs:
         run: |
           set -euxo pipefail
           trap 'echo "::error title=observability check failed::line $LINENO: $BASH_COMMAND"' ERR
-          docker run --rm --entrypoint promtool -v "$PWD/infra/observability:/cfg:ro" \
-            prom/prometheus:v3.15.1 check rules /cfg/alerts.yml
           docker compose up -d
           python3 scripts/compose_wait.py --timeout 180
           # Prometheus scrapes the API and every worker

@@ -38,7 +38,7 @@
 | `edge` | `nginx` (pinned digest) | Single entry point. Serves the SPA, proxies `/api`, enforces the body-size limit, adds security headers. |
 | `api` | `backend/` image, `api` command | Stateless HTTP service. Scales to R replicas. |
 | `worker` | `backend/` image, `worker` command | Runs one or more **lanes** (`WORKER_LANES`). By default one service runs all lanes; production can split them into `worker-pypdf`, `worker-gemini` and `worker-summarize`. |
-| `redis` | `redis:7-alpine` (pinned) | Queue, state, leases, rate limits, events. Mounted `redis.conf` with production settings ([09 §5](09-operations.md#5-redis-production-settings)). |
+| `redis` | `redis:7.4.12-alpine` | Queue, state, leases, rate limits, events. Mounted `redis.conf` with production settings ([09 §5](09-operations.md#5-redis-production-settings)). |
 | `storage` | `chrislusf/seaweedfs` (pinned), single-container `mini` mode | S3-compatible object storage ([ADR-0011](adr/0011-seaweedfs-replaces-minio.md)). The bucket is created at startup, and per-service S3 identities come from a config file built from secrets. |
 | `storage-init` | same image, one-shot | Sets the bucket's 2-day TTL as a retention backup (`weed shell fs.configure`). |
 | `prometheus`, `grafana` | optional `observability` profile | Metrics scraping, the bundled dashboard, alert rules. |
@@ -129,12 +129,12 @@ async-pdf-processor/
 | Aspect | `development` (default override) | `production` (`compose.prod.yml`) |
 |---|---|---|
 | Auth | API keys (may be disabled with `AUTH_DISABLED=true`) | API keys required; startup fails if auth is disabled |
-| Published ports | edge 8080, api 8000, S3 18333, Redis 16379 (all bound to 127.0.0.1, overridable) | edge 443 only |
+| Published ports | edge 8080, api 8000, S3 18333, Redis 16379 (all bound to 127.0.0.1, overridable) | edge 443, and 80 for the redirect to HTTPS |
 | TLS | none | at the edge (certificate files mounted as secrets) |
 | Secrets | `.env` | Docker secrets via `*_FILE` variables |
 | Storage backend | `s3` (SeaweedFS) or `local` | `s3` only |
 | LLM policy | free tier allowed with a warning | paid tier or Vertex AI required ([ADR-0010](adr/0010-llm-data-handling-policy.md)) |
-| Resource limits | none | CPU and memory limits on every service |
+| Resource limits | memory and process (`pids`) limits on every service | the same, with production memory values and CPU limits |
 | Logs | pretty-printed allowed | JSON only |
 
 **Start-up order** (enforced with `depends_on` conditions, never just "started"):

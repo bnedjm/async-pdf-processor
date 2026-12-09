@@ -23,7 +23,7 @@ One `worker` container runs one asyncio process with these tasks:
 
 ```
 on message(m) in lane L:
-  if m.schema_version not in {N, N-1}       → fail_document(unsupported_schema); return
+  if m.schema_version not in {N, N-1}       → XADD dead (unsupported_schema) + XACK; return  # doc untouched: the reconciler re-drives it
   r = lease_acquire(doc_id, consumer, L)
   if r == MISSING                            → XACK; return                         # expired / deleted
   if r in {ALREADY_LEASED}                   → return                               # someone else owns it; they will ack

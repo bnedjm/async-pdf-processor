@@ -1,4 +1,10 @@
-"""FastAPI dependencies: services, authentication, authorisation."""
+"""FastAPI dependencies: services, authentication, authorisation.
+
+They are `async def` on purpose although they never await: FastAPI runs a plain `def`
+dependency in a worker thread, which costs a thread hop per dependency per request
+(measured in the M9 load test) and runs it in a copy of the request's context, so the
+principal bound for the logs would be lost.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +20,7 @@ from app.observability.context import bind
 DEV_PRINCIPAL = Principal(id="dev", scopes=frozenset({Scope.USER, Scope.ADMIN}))
 
 
-def get_services(request: Request) -> Services:
+async def get_services(request: Request) -> Services:
     services: Services = request.app.state.services
     return services
 
@@ -22,7 +28,7 @@ def get_services(request: Request) -> Services:
 ServicesDep = Annotated[Services, Depends(get_services)]
 
 
-def get_principal(request: Request, services: ServicesDep) -> Principal:
+async def get_principal(request: Request, services: ServicesDep) -> Principal:
     if services.settings.auth_disabled or services.api_keys is None:
         principal = DEV_PRINCIPAL
     else:
@@ -41,7 +47,7 @@ def get_principal(request: Request, services: ServicesDep) -> Principal:
 PrincipalDep = Annotated[Principal, Depends(get_principal)]
 
 
-def require_admin(principal: PrincipalDep) -> Principal:
+async def require_admin(principal: PrincipalDep) -> Principal:
     if not principal.has(Scope.ADMIN):
         raise Forbidden("This endpoint requires the 'admin' scope.")
     return principal

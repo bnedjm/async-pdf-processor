@@ -73,10 +73,8 @@ class BatchEventStream:
         self.ping_ms = services.settings.sse_ping_seconds * 1000
 
     async def _snapshot(self) -> tuple[str | None, dict[str, Any] | None]:
-        # The id is read *before* the batch: an event landing in between is then sent
-        # again after the snapshot (harmless) instead of being lost.
-        last_id = await self.services.repo.last_event_id(self.batch_id)
-        found = await self.services.repo.get_batch(self.batch_id)
+        # The id is read *before* the batch (see batch_snapshot).
+        last_id, found = await self.services.repo.batch_snapshot(self.batch_id)
         if found is None:
             return last_id, None
         body = batch_out(found[0], found[1], last_id).model_dump(mode="json")

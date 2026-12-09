@@ -19,7 +19,9 @@ from prometheus_client import (
     multiprocess,
 )
 
-_LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
+# Every SLO threshold is a boundary (0.1 and 0.3 s for reads, 1.5 s for uploads), so the
+# share of requests within an SLO is exact instead of interpolated between buckets.
+_LATENCY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.3, 0.5, 1.0, 1.5, 2.5, 5.0, 10.0, 30.0)
 
 HTTP_REQUESTS = Counter(
     "http_requests_total", "HTTP requests handled", ["route", "method", "status"]

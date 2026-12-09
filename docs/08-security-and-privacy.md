@@ -23,9 +23,9 @@
 |---|---|---|
 | **Spoofing** | Calls without a key, or with a stolen key | API keys (≥ 32 random bytes, stored as SHA-256 and compared in constant time); per-key revocation by removing it from the file (`scripts/create_api_key.py --revoke`); the API picks up the change within 30 s; TLS in production |
 | **Tampering** | Altered object in storage; a stale worker overwriting state | SHA-256 recorded at upload and checked by the worker; fenced Lua writes ([ADR-0006](adr/0006-leases-and-fencing.md)); least-privilege storage users |
-| **Repudiation** | "I never uploaded that" | Structured audit log for upload and delete: principal, ids, sha256, IP, request id. Document content is never logged |
+| **Repudiation** | "I never uploaded that" | Structured audit log for upload and delete (`app.audit`, `"audit": true`): principal, ids, sha256, client IP, request id. Document content and filenames are never logged. The edge sets `X-Forwarded-For` to the connecting address, so a client can't choose the IP that is recorded |
 | **Information disclosure** | Reading other users' results; secrets in logs; data used by the LLM provider | Owner checks with 404 for foreign ids; log redaction (`Authorization`, keys, file content); [ADR-0010](adr/0010-llm-data-handling-policy.md); results expire; `DELETE` erasure |
-| **Denial of service** | Huge bodies, decompression bombs, upload floods, slow SSE clients | Size limits from the edge inward; sandbox with memory, CPU and time limits and hard kill ([ADR-0007](adr/0007-sandboxed-pdf-parsing.md)); `MAX_PAGES` and `MAX_RESULT_BYTES`; per-principal rate limits; backlog shedding; SSE connection caps; nginx timeouts |
+| **Denial of service** | Huge bodies, decompression bombs, upload floods, slow SSE clients | Size limits from the edge inward; a memory and process (`pids_limit`) limit on every container; sandbox with memory, CPU and time limits and hard kill ([ADR-0007](adr/0007-sandboxed-pdf-parsing.md)); `MAX_PAGES` and `MAX_RESULT_BYTES`; per-principal rate limits; backlog shedding; SSE connection caps; nginx timeouts |
 | **Elevation of privilege** | Container breakout, admin endpoints | Non-root, read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges`, seccomp default; admin scope for `/admin/*`; data network has no route outside; Redis ACLs |
 
 ## 3. Controls checklist
@@ -72,14 +72,14 @@
 - `X-Frame-Options: DENY`; `Cache-Control: no-cache` on the HTML shell and a one-year `immutable` cache on hashed `/assets/`.
 - `X-Content-Type-Options: nosniff`
 - `Referrer-Policy: no-referrer`
-- `Permissions-Policy: ()`
+- `Permissions-Policy: camera=(), microphone=(), geolocation=()`
 
 ### Supply chain
 
 - Lockfiles: `uv.lock` and `package-lock.json`.
-- Base images pinned to exact versions (`python:3.12.13-slim-trixie`, `redis:7.4-alpine`, `chrislusf/seaweedfs:4.52`, `nginx-unprivileged:1.28-alpine`). Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
-- CI runs `pip-audit` and `npm audit` (high or critical findings fail the build), `trivy` image scans (high or critical fail), `hadolint`, and generates an SBOM (CycloneDX).
-- Dependabot is enabled.
+- Base images pinned to exact versions (`python:3.12.13-slim-trixie`, `redis:7.4.12-alpine`, `chrislusf/seaweedfs:4.52`, `node:22.23-alpine`), except `nginx/nginx-unprivileged:1.30-alpine`, which follows the stable nginx line for its security patches (`apk upgrade` at build time takes Alpine's). Dependabot proposes updates; switch to digest pins once the first CI build records the digests.
+- CI runs `pip-audit` and `npm audit` (high or critical findings fail the build), `trivy` scans of both images, backend and edge (fixable high or critical findings fail), `hadolint` on both Dockerfiles, `gitleaks`, and keeps a CycloneDX SBOM of each image as the `sbom` artifact.
+- Dependabot covers `uv`, `npm`, both Dockerfiles, Compose and GitHub Actions.
 
 ### Redis ACLs
 
@@ -87,7 +87,7 @@ Generated at container start by `infra/redis/entrypoint.sh`, from the passwords 
 
 | User | Permissions |
 |---|---|
-| `default` | Disabled |
+| `default` | All permissions, but a password nobody knows (the SHA-256 of 32 random bytes, new at each start, never stored), so no client can log in as it. It can't be disabled: Redis 7.4 replays the AOF's `MULTI`/`EXEC` blocks as the default user and re-checks ACLs at `EXEC`, and a disabled default user made every restart drop Lua script effects and `XREADGROUP` bookkeeping (found in M9; CI restarts Redis and checks the data survives) |
 | `healthcheck` | `PING` only, no password; used by the container health check |
 | `api`, `worker` | Separate passwords. Command categories `@read @write @stream @scripting @transaction @connection @keyspace`, minus `@dangerous` and `@admin`, plus `TIME` (only in `@fast`; Lua scripts read the clock from Redis). That removes `FLUSHALL`, `FLUSHDB`, `CONFIG`, `DEBUG`, `KEYS`, `SHUTDOWN` and similar commands. Verified in M1 with a real Redis: `FLUSHALL` and `KEYS` return `NOPERM`; streams, scripts and data commands work. |
 
