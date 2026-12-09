@@ -55,7 +55,7 @@ services:
     <<: *hardening
     # Memory: maxmemory 512mb, plus copy-on-write headroom for AOF rewrites and RDB saves.
     deploy: { resources: { limits: { memory: "${REDIS_MEMORY_LIMIT:-1g}", pids: 128 } } }
-    image: redis:7.4.12-alpine
+    image: redis:8.12.0-alpine
     user: redis
     entrypoint: ["/bin/sh", "/opt/redis/entrypoint.sh"]
     # ACL rules live HERE (not in the script) so that changing them changes this
