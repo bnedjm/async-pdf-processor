@@ -2,7 +2,7 @@
 # Edge image: nginx with the frontend build baked in (docs/02, M8).
 # Build context: the repository root (see Dockerfile.dockerignore: only frontend sources).
 
-FROM node:22.23-alpine AS build
+FROM node:26.14-alpine AS build
 WORKDIR /app
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
